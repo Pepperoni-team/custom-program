@@ -1,5 +1,5 @@
 use anchor_lang::prelude::*;
-use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
+use anchor_spl::token::{self, Mint, Token, TokenAccount, TransferChecked};
 
 use crate::constants::*;
 use crate::errors::FanexError;
@@ -77,17 +77,19 @@ pub fn handler(ctx: Context<Graduate>) -> Result<()> {
     // Release all non-vested tokens to the keeper for CPMM seeding.
     if tokens_to_release > 0 {
         let signer_seeds: &[&[&[u8]]] = &[&[CURVE_SEED, mint_key.as_ref(), &[curve_bump]]];
-        token::transfer(
+        token::transfer_checked(
             CpiContext::new_with_signer(
                 ctx.accounts.token_program.to_account_info(),
-                Transfer {
+                TransferChecked {
                     from: ctx.accounts.token_vault.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
                     to: ctx.accounts.keeper_token_account.to_account_info(),
                     authority: ctx.accounts.curve.to_account_info(),
                 },
                 signer_seeds,
             ),
             tokens_to_release,
+            TOKEN_DECIMALS,
         )?;
     }
 

@@ -115,9 +115,11 @@ pub fn month_closable(finalized: bool, month: u32, oldest_open: u32, last_finali
 /// The `Raise` and its vaults close last, once nothing is owed from them (§3):
 /// closed with no month open and no `Position` or `Month` account left, or
 /// refunding with none left (a refunding raise never declared a month). Never
-/// while raising or active.
-pub fn raise_finished(state: RaiseState, oldest_open: u32, last_declared: u32, open_positions: u32, live_months: u16) -> bool {
-    let nothing_left = open_positions == 0 && live_months == 0;
+/// while raising or active, and never while the escrow holds the creator's
+/// unpaid money (`creator_unpaid`, N+4): the close sweeps every vault to the fee
+/// wallet, so it waits for `pay_creator_unpaid` (the internal audit of 2026-11-20, F01).
+pub fn raise_finished(state: RaiseState, oldest_open: u32, last_declared: u32, open_positions: u32, live_months: u16, creator_unpaid: u64) -> bool {
+    let nothing_left = open_positions == 0 && live_months == 0 && creator_unpaid == 0;
     match state {
         RaiseState::Closed => !has_open_months(oldest_open, last_declared) && nothing_left,
         RaiseState::Refunding => nothing_left,
@@ -244,17 +246,19 @@ mod tests {
     fn a_raise_finishes_once_nothing_is_owed_from_it() {
         use crate::raise::state::RaiseState::*;
         // Closed, every month paid, every position and month gone.
-        assert!(raise_finished(Closed, TERM_END + 1, TERM_END, 0, 0));
+        assert!(raise_finished(Closed, TERM_END + 1, TERM_END, 0, 0, 0));
         // A position, a month or an open month (an arrear) left: not yet.
-        assert!(!raise_finished(Closed, TERM_END + 1, TERM_END, 1, 0));
-        assert!(!raise_finished(Closed, TERM_END + 1, TERM_END, 0, 1));
-        assert!(!raise_finished(Closed, TERM_END, TERM_END, 0, 0));
+        assert!(!raise_finished(Closed, TERM_END + 1, TERM_END, 1, 0, 0));
+        assert!(!raise_finished(Closed, TERM_END + 1, TERM_END, 0, 1, 0));
+        assert!(!raise_finished(Closed, TERM_END, TERM_END, 0, 0, 0));
+        // The escrow still holds the creator's unpaid money (N+4): not until it is paid.
+        assert!(!raise_finished(Closed, TERM_END + 1, TERM_END, 0, 0, 1));
         // Refunding: every position refunded or closed (the pool's own included).
-        assert!(raise_finished(Refunding, 0, 0, 0, 0));
-        assert!(!raise_finished(Refunding, 0, 0, 1, 0));
+        assert!(raise_finished(Refunding, 0, 0, 0, 0, 0));
+        assert!(!raise_finished(Refunding, 0, 0, 1, 0, 0));
         // Never while raising or active, whatever the counters say.
-        assert!(!raise_finished(Raising, 0, 0, 0, 0));
-        assert!(!raise_finished(Active, TERM_END + 1, TERM_END, 0, 0));
+        assert!(!raise_finished(Raising, 0, 0, 0, 0, 0));
+        assert!(!raise_finished(Active, TERM_END + 1, TERM_END, 0, 0, 0));
     }
 
     #[test]

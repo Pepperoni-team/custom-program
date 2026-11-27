@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 use anchor_spl::associated_token::AssociatedToken;
-use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
+use anchor_spl::token::{self, Mint, Token, TokenAccount, TransferChecked};
 
 use crate::constants::*;
 use crate::errors::FanexError;
@@ -82,17 +82,19 @@ pub fn handler(ctx: Context<ClaimVesting>) -> Result<()> {
     let curve_bump = ctx.accounts.curve.bump;
     let signer_seeds: &[&[&[u8]]] = &[&[CURVE_SEED, mint_key.as_ref(), &[curve_bump]]];
 
-    token::transfer(
+    token::transfer_checked(
         CpiContext::new_with_signer(
             ctx.accounts.token_program.to_account_info(),
-            Transfer {
+            TransferChecked {
                 from: ctx.accounts.vesting_vault.to_account_info(),
+                mint: ctx.accounts.mint.to_account_info(),
                 to: ctx.accounts.beneficiary_token_account.to_account_info(),
                 authority: ctx.accounts.curve.to_account_info(),
             },
             signer_seeds,
         ),
         releasable,
+        TOKEN_DECIMALS,
     )?;
 
     ctx.accounts.vesting.released_amount = ctx

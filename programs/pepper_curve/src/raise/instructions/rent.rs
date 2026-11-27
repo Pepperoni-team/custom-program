@@ -95,11 +95,20 @@ pub struct CloseRaiseAccounts<'info> {
 /// A vault must be empty to close: its whole balance (rounding dust, USDC sent to it straight) goes to
 /// the fee wallet first, in this same instruction, so no transfer can slip in between the sweep and the
 /// close. The vaults close through the Token program, the `Raise` through Anchor's `close` at exit.
+/// Never while the escrow holds the creator's unpaid money (`Raise.creator_unpaid`, N+4): that sweep
+/// would hand it to the fee wallet, so the rent waits for `pay_creator_unpaid`.
 pub fn close_raise_accounts(ctx: Context<CloseRaiseAccounts>) -> Result<()> {
     {
         let raise = &ctx.accounts.raise;
         require!(
-            raise_finished(raise.state, raise.oldest_open_month, raise.last_declared_month, raise.open_positions, raise.live_months),
+            raise_finished(
+                raise.state,
+                raise.oldest_open_month,
+                raise.last_declared_month,
+                raise.open_positions,
+                raise.live_months,
+                raise.creator_unpaid
+            ),
             FanexError::RaiseNotFinished
         );
     }

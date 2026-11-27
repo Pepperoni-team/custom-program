@@ -235,8 +235,15 @@ impl Env {
                 spl_token::state::Mint::LEN as u64,
                 &spl_token::id(),
             ),
-            spl_token::instruction::initialize_mint2(&spl_token::id(), &mint.pubkey(), &self.mint_authority.pubkey(), None, 6)
-                .unwrap(),
+            // The mint authority freezes too, as USDC's has a freeze authority (F01: a frozen creator account).
+            spl_token::instruction::initialize_mint2(
+                &spl_token::id(),
+                &mint.pubkey(),
+                &self.mint_authority.pubkey(),
+                Some(&self.mint_authority.pubkey()),
+                6,
+            )
+            .unwrap(),
         ];
         self.send(&ixs, &[&mint]).unwrap();
         mint.pubkey()
@@ -279,6 +286,33 @@ impl Env {
             .unwrap();
         let authority = self.mint_authority.insecure_clone();
         self.send(&[mint_to], &[&authority]).unwrap();
+    }
+
+    /// `SetAuthority(AccountOwner)` on `account`, signed by its owner `owner`: on Tokenkeg an
+    /// associated account's owner can be handed to any key (F01, the internal audit of 2026-11-20).
+    pub fn reassign_owner(&mut self, account: &Pubkey, owner: &Keypair, new_owner: &Pubkey) {
+        let set = spl_token::instruction::set_authority(
+            &spl_token::id(),
+            account,
+            Some(new_owner),
+            spl_token::instruction::AuthorityType::AccountOwner,
+            &owner.pubkey(),
+            &[],
+        )
+        .unwrap();
+        self.send(&[set], &[owner]).unwrap();
+    }
+
+    /// Freezes (`true`) or thaws `account` with the mint's freeze authority, as USDC's can.
+    pub fn set_frozen(&mut self, account: &Pubkey, frozen: bool) {
+        let authority = self.mint_authority.insecure_clone();
+        let ix = if frozen {
+            spl_token::instruction::freeze_account(&spl_token::id(), account, &self.mint, &authority.pubkey(), &[])
+        } else {
+            spl_token::instruction::thaw_account(&spl_token::id(), account, &self.mint, &authority.pubkey(), &[])
+        }
+        .unwrap();
+        self.send(&[ix], &[&authority]).unwrap();
     }
 
     /// A funded wallet with `usdc` in its token account.
@@ -539,8 +573,8 @@ impl Env {
 }
 
 impl Env {
-    pub fn finalize(&mut self, raise: &Pubkey, creator_usdc: &Pubkey) -> Result<(), TransactionError> {
-        let finalize = ix(
+    pub fn finalize_ix(&self, raise: &Pubkey, creator_usdc: &Pubkey) -> Instruction {
+        ix(
             pepper_curve::accounts::Finalize {
                 payer: self.admin.pubkey(),
                 config: config_pda(),
@@ -556,8 +590,35 @@ impl Env {
                 system_program: system_program::id(),
             },
             pepper_curve::instruction::Finalize {},
-        );
+        )
+    }
+
+    pub fn finalize(&mut self, raise: &Pubkey, creator_usdc: &Pubkey) -> Result<(), TransactionError> {
+        let finalize = self.finalize_ix(raise, creator_usdc);
         self.send(&[finalize], &[])
+    }
+
+    /// `finalize`, handing back the logs its events are written to.
+    pub fn finalize_logged(&mut self, raise: &Pubkey, creator_usdc: &Pubkey) -> Result<Vec<String>, TransactionError> {
+        let finalize = self.finalize_ix(raise, creator_usdc);
+        self.send_logged(&[finalize], &[])
+    }
+
+    /// `pay_creator_unpaid` (N+4) into `creator_usdc`, the admin calling, handing back its logs.
+    pub fn pay_creator_unpaid(&mut self, raise: &Pubkey, creator_usdc: &Pubkey) -> Result<Vec<String>, TransactionError> {
+        let pay = ix(
+            pepper_curve::accounts::PayCreatorUnpaid {
+                caller: self.admin.pubkey(),
+                config: config_pda(),
+                usdc_mint: self.mint,
+                raise: *raise,
+                escrow: vault(ESCROW_SEED, raise),
+                creator_usdc: *creator_usdc,
+                token_program: spl_token::id(),
+            },
+            pepper_curve::instruction::PayCreatorUnpaid {},
+        );
+        self.send_logged(&[pay], &[])
     }
 
     /// Refunds `owner`'s position into `destination` (which must be the owner's).
@@ -842,8 +903,10 @@ impl Env {
 }
 
 impl Env {
-    pub fn close_raise(&mut self, raise: &Pubkey, creator_usdc: &Pubkey) -> Result<(), TransactionError> {
-        let close = ix(
+    /// `close_raise`'s instruction; the escrow rides last since N+4, where the creator's money waits
+    /// when its account cannot take it.
+    pub fn close_raise_ix(&self, raise: &Pubkey, creator_usdc: &Pubkey) -> Instruction {
+        ix(
             pepper_curve::accounts::CloseRaise {
                 caller: self.admin.pubkey(),
                 config: config_pda(),
@@ -855,9 +918,14 @@ impl Env {
                 payouts_vault: vault(PAYOUTS_SEED, raise),
                 creator_usdc: *creator_usdc,
                 token_program: spl_token::id(),
+                escrow: vault(ESCROW_SEED, raise),
             },
             pepper_curve::instruction::CloseRaise {},
-        );
+        )
+    }
+
+    pub fn close_raise(&mut self, raise: &Pubkey, creator_usdc: &Pubkey) -> Result<(), TransactionError> {
+        let close = self.close_raise_ix(raise, creator_usdc);
         self.send(&[close], &[])
     }
 
@@ -912,22 +980,13 @@ impl Env {
         raise: &Pubkey,
         creator_usdc: &Pubkey,
     ) -> Result<pepper_curve::raise::events::RaiseClosed, TransactionError> {
-        let close = ix(
-            pepper_curve::accounts::CloseRaise {
-                caller: self.admin.pubkey(),
-                config: config_pda(),
-                usdc_mint: self.mint,
-                raise: *raise,
-                pool_position: pool_position_pda(raise),
-                pool_vault: vault(POOL_SEED, raise),
-                guarantee_vault: vault(GUARANTEE_SEED, raise),
-                payouts_vault: vault(PAYOUTS_SEED, raise),
-                creator_usdc: *creator_usdc,
-                token_program: spl_token::id(),
-            },
-            pepper_curve::instruction::CloseRaise {},
-        );
-        self.send_logged(&[close], &[]).map(|logs| event(&logs))
+        self.close_raise_logs(raise, creator_usdc).map(|logs| event(&logs))
+    }
+
+    /// `close_raise`, handing back every log line, for a test that reads more than one event.
+    pub fn close_raise_logs(&mut self, raise: &Pubkey, creator_usdc: &Pubkey) -> Result<Vec<String>, TransactionError> {
+        let close = self.close_raise_ix(raise, creator_usdc);
+        self.send_logged(&[close], &[])
     }
 }
 

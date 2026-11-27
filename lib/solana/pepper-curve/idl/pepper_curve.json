@@ -1359,6 +1359,133 @@
       "args": []
     },
     {
+      "name": "claim_migrated_position",
+      "docs": [
+        "An entry of a migrated raise's list, proved against its root, gives its owner its units, once; anyone sends it."
+      ],
+      "discriminator": [
+        137,
+        133,
+        93,
+        7,
+        16,
+        153,
+        153,
+        166
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "docs": [
+            "Pays a new position's rent, which `close_position` returns to it."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "raise",
+          "writable": true,
+          "relations": [
+            "migration"
+          ]
+        },
+        {
+          "name": "migration",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  105,
+                  115,
+                  101,
+                  95,
+                  109,
+                  105,
+                  103,
+                  114,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              },
+              {
+                "kind": "arg",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "migration_rent_payer",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "index",
+          "type": "u16"
+        },
+        {
+          "name": "owner",
+          "type": "pubkey"
+        },
+        {
+          "name": "units",
+          "type": "u64"
+        },
+        {
+          "name": "proof",
+          "type": {
+            "vec": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "claim_vesting",
       "discriminator": [
         134,
@@ -2304,13 +2431,42 @@
         {
           "name": "creator_usdc",
           "docs": [
-            "The creator's associated USDC account (the internal audit of 2026-10-29)."
+            "The creator's associated USDC account, that address or `RaiseAccountMismatch` (the internal",
+            "audit of 2026-10-29); paid only when it can take a payment, what the creator is owed moved into",
+            "the escrow otherwise (F01, 2026-11-20)."
           ],
           "writable": true
         },
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "escrow",
+          "docs": [
+            "Where the creator's money waits when its account cannot take it (N+4): appended after the",
+            "accounts of before, so their places do not move."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
         }
       ],
       "args": []
@@ -3581,7 +3737,11 @@
         {
           "name": "creator_usdc",
           "docs": [
-            "The creator's associated USDC account (the internal audit of 2026-10-29)."
+            "The creator's associated USDC account, read only when the raise succeeds: then it must be that",
+            "address (`RaiseAccountMismatch` otherwise, the internal audit of 2026-10-29), and it is paid only",
+            "when it can take a payment, the creator's part kept in the escrow otherwise (F01, 2026-11-20).",
+            "Unchecked so that nothing the creator or a freeze does to it can stop a refund or a success; its",
+            "place in the list is the one it always had."
           ],
           "writable": true
         },
@@ -5509,6 +5669,437 @@
           }
         }
       ]
+    },
+    {
+      "name": "migrate_curve_to_raise",
+      "docs": [
+        "The vault hands a paused video curve in Bonding to a new active raise: its cash into the guarantee and the",
+        "pool, its holders' quotas committed by the list's root, the curve's phase `PHASE_MIGRATED_TO_RAISE`."
+      ],
+      "discriminator": [
+        99,
+        176,
+        22,
+        34,
+        157,
+        131,
+        112,
+        189
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "docs": [
+            "Pays every new account's rent and gets it back as they close."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "admin",
+          "docs": [
+            "The admin of both sides, the upgrade Squad's vault on mainnet."
+          ],
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  105,
+                  115,
+                  101,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "usdc_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  117,
+                  115,
+                  100,
+                  99,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "usdc_mint"
+        },
+        {
+          "name": "curve",
+          "docs": [
+            "A `CurveUsdc` by its type and seeds: a SOL `Curve` is refused by its discriminator."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  117,
+                  114,
+                  118,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "curve.mint",
+                "account": "CurveUsdc"
+              }
+            ]
+          }
+        },
+        {
+          "name": "curve_usdc_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  117,
+                  115,
+                  100,
+                  99,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "curve.mint",
+                "account": "CurveUsdc"
+              }
+            ]
+          }
+        },
+        {
+          "name": "raise",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  105,
+                  115,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "curve.creator",
+                "account": "CurveUsdc"
+              },
+              {
+                "kind": "arg",
+                "path": "params.raise_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "guarantee_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  117,
+                  97,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "payouts_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  97,
+                  121,
+                  111,
+                  117,
+                  116,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_position",
+          "docs": [
+            "The pool's own position, owned by the raise PDA itself, as `finalize` opens it."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "migration",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  105,
+                  115,
+                  101,
+                  95,
+                  109,
+                  105,
+                  103,
+                  114,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "params",
+          "type": {
+            "defined": {
+              "name": "MigrateCurveParams"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pay_creator_unpaid",
+      "docs": [
+        "Pay the creator what `finalize` or `close_raise` kept in the escrow because its associated USDC",
+        "account could not take it (`Raise.creator_unpaid`), into that account once it can; anyone sends it."
+      ],
+      "discriminator": [
+        227,
+        178,
+        127,
+        65,
+        186,
+        161,
+        206,
+        75
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  105,
+                  115,
+                  101,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "usdc_mint"
+        },
+        {
+          "name": "raise",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator_usdc",
+          "docs": [
+            "The creator's associated USDC account, held as strictly as `finalize` held it before N+4, and",
+            "not frozen: the payment lands there or nowhere."
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
     },
     {
       "name": "propose_admin",
@@ -8808,6 +9399,19 @@
       ]
     },
     {
+      "name": "RaiseMigration",
+      "discriminator": [
+        74,
+        185,
+        119,
+        72,
+        27,
+        234,
+        144,
+        38
+      ]
+    },
+    {
       "name": "SolVault",
       "discriminator": [
         21,
@@ -8901,6 +9505,19 @@
       ]
     },
     {
+      "name": "CreatorPaymentDeferred",
+      "discriminator": [
+        61,
+        180,
+        3,
+        68,
+        159,
+        152,
+        10,
+        232
+      ]
+    },
+    {
       "name": "CreatorRaiseClosedUsdc",
       "discriminator": [
         25,
@@ -8911,6 +9528,19 @@
         163,
         242,
         239
+      ]
+    },
+    {
+      "name": "CreatorUnpaidPaid",
+      "discriminator": [
+        74,
+        222,
+        75,
+        204,
+        174,
+        54,
+        76,
+        219
       ]
     },
     {
@@ -8950,6 +9580,19 @@
         52,
         249,
         11
+      ]
+    },
+    {
+      "name": "CurveMigratedToRaise",
+      "discriminator": [
+        212,
+        5,
+        216,
+        77,
+        35,
+        23,
+        85,
+        70
       ]
     },
     {
@@ -9093,6 +9736,19 @@
         172,
         233,
         28
+      ]
+    },
+    {
+      "name": "MigratedPositionClaimed",
+      "discriminator": [
+        220,
+        45,
+        101,
+        9,
+        33,
+        86,
+        107,
+        37
       ]
     },
     {
@@ -9821,7 +10477,7 @@
     {
       "code": 7036,
       "name": "RaiseNotFinished",
-      "msg": "This raise is not finished: it is still raising or active, or a position, a month or an open month is left"
+      "msg": "This raise is not finished: it is still raising or active, or a position, a month, an open month or the creator's unpaid money is left"
     },
     {
       "code": 7037,
@@ -9852,6 +10508,31 @@
       "code": 7042,
       "name": "PoolPriceUnderShare",
       "msg": "The pool sells only while its price is at least the fans' share of its USDC"
+    },
+    {
+      "code": 7043,
+      "name": "CurveNotMigratable",
+      "msg": "Only a paused video curve in Bonding, with a creator of its own, moves into a raise"
+    },
+    {
+      "code": 7044,
+      "name": "MigrationListInvalid",
+      "msg": "The migration's terms or list are out of bounds"
+    },
+    {
+      "code": 7045,
+      "name": "MigrationCashShort",
+      "msg": "The curve's cash does not cover the raise's guarantee and pool"
+    },
+    {
+      "code": 7046,
+      "name": "MigrationProofInvalid",
+      "msg": "The entry does not prove against the migration's list"
+    },
+    {
+      "code": 7047,
+      "name": "MigrationAlreadyClaimed",
+      "msg": "This entry of the migration's list is already claimed"
     }
   ],
   "types": [
@@ -10185,6 +10866,32 @@
       }
     },
     {
+      "name": "CreatorPaymentDeferred",
+      "docs": [
+        "`finalize` or `close_raise` owed the creator `amount` and its associated USDC account could not take",
+        "it (its owner reassigned, frozen, closed): the amount stays in, or moved into, the escrow, and",
+        "`creator_unpaid` is everything the escrow now holds for the creator (N+4; the internal audit of",
+        "2026-11-20, F01). `RaiseFinalized` and `RaiseClosed` still say what the creator was owed."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "raise",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "creator_unpaid",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "CreatorRaiseClosedUsdc",
       "docs": [
         "80 bytes: `close_creator_raise_usdc`, `UsdcConfig.admin` closing a USDC curve's creator raise at",
@@ -10205,6 +10912,30 @@
           {
             "name": "by",
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CreatorUnpaidPaid",
+      "docs": [
+        "`pay_creator_unpaid` moved `amount`, the whole of `Raise.creator_unpaid`, from the escrow into the",
+        "creator's associated USDC account."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "raise",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
           }
         ]
       }
@@ -10409,6 +11140,77 @@
           {
             "name": "new_creator",
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CurveMigratedToRaise",
+      "docs": [
+        "`migrate_curve_to_raise` handed the video curve at `curve` (its `mint`) to `raise`, already active: the curve's cash",
+        "moved into the guarantee (`guarantee_usdc`) and the exit pool (`pool_usdc`, the curve's surplus included, so",
+        "`virtual_units` deepens it at the average price), and `allocations` holders' `units_total` committed by the root",
+        "its `RaiseMigration` record holds (Rick, 2026-11-25). `term_months` is counted from `first_month` to the last month",
+        "the vault signed, the token's last (2026-11-26)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "raise",
+            "type": "pubkey"
+          },
+          {
+            "name": "curve",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "raise_id",
+            "type": "u64"
+          },
+          {
+            "name": "share_bps",
+            "type": "u16"
+          },
+          {
+            "name": "term_months",
+            "type": "u16"
+          },
+          {
+            "name": "first_month",
+            "type": "u32"
+          },
+          {
+            "name": "units_total",
+            "type": "u64"
+          },
+          {
+            "name": "fan_paid",
+            "type": "u64"
+          },
+          {
+            "name": "guarantee_usdc",
+            "type": "u64"
+          },
+          {
+            "name": "pool_usdc",
+            "type": "u64"
+          },
+          {
+            "name": "virtual_units",
+            "type": "u64"
+          },
+          {
+            "name": "allocations",
+            "type": "u16"
           }
         ]
       }
@@ -11135,6 +11937,83 @@
       }
     },
     {
+      "name": "MigrateCurveParams",
+      "docs": [
+        "The terms the vault signs: the raise's id from the app's sequence, the share agreed with the creator, the raise's",
+        "last month, and the list's size, units and root."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "raise_id",
+            "type": "u64"
+          },
+          {
+            "name": "share_bps",
+            "type": "u16"
+          },
+          {
+            "name": "term_end_month",
+            "docs": [
+              "The month index of the raise's last paying month: the token's last month, its launch's month plus the duration",
+              "it launched with (D4). The term is counted back from it to the month after the one the vault executes in, so a",
+              "proposal executed late pays fewer months and never runs past the token's end (a Squads v4 proposal has no expiry);",
+              "one that would leave fewer than `TERM_MONTHS_MIN` is refused (2026-11-26, the first round's review)."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "units_total",
+            "docs": [
+              "Every unit the list hands out: one per µUSDC paid, at the raise's `FIRST_TIER_PRICE` a quota."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "allocations",
+            "type": "u16"
+          },
+          {
+            "name": "root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "MigratedPositionClaimed",
+      "docs": [
+        "`claim_migrated_position` gave `owner` the `units` of entry `index` of the raise's migration list."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "raise",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "index",
+            "type": "u16"
+          },
+          {
+            "name": "units",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "Month",
       "docs": [
         "One declared month (PDA: [MONTH_SEED, raise, month u32 LE])."
@@ -11721,7 +12600,8 @@
           {
             "name": "open_positions",
             "docs": [
-              "`Position` accounts of this raise that exist, the pool's own included."
+              "`Position` accounts of this raise that exist, the pool's own included, plus a migrated",
+              "raise's `RaiseMigration` until its last entry is claimed."
             ],
             "type": "u32"
           },
@@ -11741,11 +12621,21 @@
             "type": "u64"
           },
           {
+            "name": "creator_unpaid",
+            "docs": [
+              "The creator's money the escrow holds because its associated USDC account could not take it when",
+              "`finalize` or `close_raise` paid it (owner reassigned, frozen, closed): `pay_creator_unpaid` pays it,",
+              "anyone sending it, once that account is the creator's again, and `close_raise_accounts` waits for it",
+              "(the internal audit of 2026-11-20, F01). Taken from `reserved` (82 until N+4)."
+            ],
+            "type": "u64"
+          },
+          {
             "name": "reserved",
             "type": {
               "array": [
                 "u8",
-                82
+                74
               ]
             }
           }
@@ -11965,6 +12855,90 @@
           {
             "name": "virtual_units",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RaiseMigration",
+      "docs": [
+        "The list a video curve's move into a raise committed to ([RAISE_MIGRATION_SEED, raise]; Rick, 2026-11-25):",
+        "`migrate_curve_to_raise` writes it with the raise, each holder's `claim_migrated_position` proves its",
+        "`(index, owner, units)` against `root` and sets its bit, and the claim that sets the last bit closes it, its",
+        "rent back to `rent_payer`. The list lives off chain, published before the vault signs; the program keeps its",
+        "root, its size and what was claimed."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "raise",
+            "type": "pubkey"
+          },
+          {
+            "name": "curve",
+            "docs": [
+              "The `CurveUsdc` the raise came from, and its mint."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "root",
+            "docs": [
+              "The root of the sorted-pair keccak256 tree of the list's leaves (`migration::leaf`)."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "allocations",
+            "docs": [
+              "Entries in the list, 1 to `MAX_MIGRATED_ALLOCATIONS`; indices run 0..allocations."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "claimed",
+            "docs": [
+              "Bit `i` set once entry `i` is claimed."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "units_total",
+            "docs": [
+              "The units the list hands out, `Raise.units_outstanding` at the migration, and those claimed so far."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "units_claimed",
+            "type": "u64"
+          },
+          {
+            "name": "rent_payer",
+            "type": "pubkey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }

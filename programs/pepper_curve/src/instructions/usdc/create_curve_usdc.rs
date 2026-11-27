@@ -15,7 +15,7 @@ use anchor_spl::metadata::{
 };
 use anchor_spl::token::spl_token::instruction::AuthorityType;
 use anchor_spl::token::spl_token::state::Account as SplTokenAccount;
-use anchor_spl::token::{self, Mint, MintTo, SetAuthority, Token, TokenAccount};
+use anchor_spl::token::{self, Mint, SetAuthority, Token, TokenAccount};
 
 use crate::constants::*;
 use crate::errors::FanexError;
@@ -23,6 +23,7 @@ use crate::events::CurveCreatedUsdc;
 use crate::instructions::set_vesting_beneficiary::fan_led_placeholder;
 use crate::raydium::raydium_addresses_set;
 use crate::state::*;
+use crate::transfer::mint_to_checked;
 use crate::validation::{
     creator_usdc_account_valid, usdc_split_sum_bps, validate_caps_sum,
     validate_creator_can_receive_raise, validate_creator_target_floor,
@@ -326,31 +327,25 @@ pub fn handler(ctx: Context<CreateCurveUsdc>, params: CreateCurveUsdcParams) -> 
         .curve_token_supply
         .checked_add(params.migration_token_supply)
         .ok_or(FanexError::MathOverflow)?;
-    token::mint_to(
-        CpiContext::new_with_signer(
-            ctx.accounts.token_program.to_account_info(),
-            MintTo {
-                mint: ctx.accounts.mint.to_account_info(),
-                to: ctx.accounts.token_vault.to_account_info(),
-                authority: ctx.accounts.curve.to_account_info(),
-            },
-            signer_seeds,
-        ),
+    mint_to_checked(
+        &ctx.accounts.token_program.to_account_info(),
+        &ctx.accounts.mint.to_account_info(),
+        &ctx.accounts.token_vault.to_account_info(),
+        &ctx.accounts.curve.to_account_info(),
         tradeable,
+        TOKEN_DECIMALS,
+        signer_seeds,
     )?;
 
     // Vesting tokens → vesting_vault.
-    token::mint_to(
-        CpiContext::new_with_signer(
-            ctx.accounts.token_program.to_account_info(),
-            MintTo {
-                mint: ctx.accounts.mint.to_account_info(),
-                to: ctx.accounts.vesting_vault.to_account_info(),
-                authority: ctx.accounts.curve.to_account_info(),
-            },
-            signer_seeds,
-        ),
+    mint_to_checked(
+        &ctx.accounts.token_program.to_account_info(),
+        &ctx.accounts.mint.to_account_info(),
+        &ctx.accounts.vesting_vault.to_account_info(),
+        &ctx.accounts.curve.to_account_info(),
         params.vesting_token_supply,
+        TOKEN_DECIMALS,
+        signer_seeds,
     )?;
 
     // The Metaplex metadata, while the curve PDA is still the mint authority, before the revoke

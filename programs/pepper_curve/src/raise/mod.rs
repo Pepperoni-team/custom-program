@@ -18,6 +18,7 @@ pub mod constants;
 pub mod events;
 pub mod instructions;
 pub mod ledger;
+pub mod migration;
 pub mod money;
 pub mod pool_math;
 pub mod pricing;
@@ -58,7 +59,7 @@ mod tests {
         // The reader is proven on names each file is known to hold.
         assert!(curve_events.iter().any(|n| n == "DividendClaimed") && raise_events.iter().any(|n| n == "QuotasBought"));
         assert!(curve_accounts.iter().any(|n| n == "CurveUsdc") && curve_accounts.iter().any(|n| n == "DistributorV2"));
-        assert_eq!(raise_accounts, ["RaiseConfig", "Raise", "Position", "Month", "PendingAdmin"]);
+        assert_eq!(raise_accounts, ["RaiseConfig", "Raise", "Position", "Month", "PendingAdmin", "RaiseMigration"]);
         for name in &raise_events {
             assert!(!curve_events.contains(name), "event {name}");
         }
@@ -77,7 +78,7 @@ mod tests {
         use super::constants::*;
         use crate::constants::*;
         const KEY: usize = 32;
-        let raise: [(&[u8], usize); 9] = [
+        let raise: [(&[u8], usize); 10] = [
             (RAISE_CONFIG_SEED, 0),
             (RAISE_SEED, KEY + 8), // creator, raise_id u64
             (POSITION_SEED, 2 * KEY), // raise, owner (the pool's: raise, raise)
@@ -87,6 +88,7 @@ mod tests {
             (POOL_SEED, KEY),
             (PAYOUTS_SEED, KEY),
             (PENDING_ADMIN_SEED, 0),
+            (RAISE_MIGRATION_SEED, KEY), // raise
         ];
         let curve: [(&[u8], usize); 16] = [
             (CONFIG_SEED, 0),

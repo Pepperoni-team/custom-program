@@ -195,7 +195,7 @@ pub enum FanexError {
     RentPayerUnknown,
     #[msg("This month is still needed: it must be settled and behind the payment pointer")]
     MonthNotClosable,
-    #[msg("This raise is not finished: it is still raising or active, or a position, a month or an open month is left")]
+    #[msg("This raise is not finished: it is still raising or active, or a position, a month, an open month or the creator's unpaid money is left")]
     RaiseNotFinished,
     #[msg("Only the finalized oldest month of a closed raise without quotas can be extinguished")]
     MonthNotExtinguishable,
@@ -211,6 +211,17 @@ pub enum FanexError {
     // N+3's second internal audit round (2026-11-05, Rick: «Niente acquisti al floor»).
     #[msg("The pool sells only while its price is at least the fans' share of its USDC")]
     PoolPriceUnderShare,
+    // A video curve's move into a raise (Rick, 2026-11-25).
+    #[msg("Only a paused video curve in Bonding, with a creator of its own, moves into a raise")]
+    CurveNotMigratable,
+    #[msg("The migration's terms or list are out of bounds")]
+    MigrationListInvalid,
+    #[msg("The curve's cash does not cover the raise's guarantee and pool")]
+    MigrationCashShort,
+    #[msg("The entry does not prove against the migration's list")]
+    MigrationProofInvalid,
+    #[msg("This entry of the migration's list is already claimed")]
+    MigrationAlreadyClaimed,
 }
 
 /// The math crate refuses with the program's own codes: a USDC handler maps a `quote_buy` or
@@ -345,6 +356,24 @@ mod graduation_error_tests {
             (FanexError::AdminUnset, 6046, "AdminUnset"),
             (FanexError::LaunchTermsOutOfBounds, 6047, "LaunchTermsOutOfBounds"),
             (FanexError::CreatePoolFeeTooHigh, 6048, "CreatePoolFeeTooHigh"),
+        ];
+        for (error, code, name) in cases {
+            assert_eq!(u32::from(error), code, "{name}");
+            assert_eq!(error.name(), name);
+        }
+    }
+
+    /// Appended after 7042 by a video curve's move into a raise (Rick, 2026-11-25): the raise block keeps
+    /// every older number, so a client reading 7000 to 7042 reads what it always did.
+    #[test]
+    fn the_migration_s_errors_follow_7042() {
+        let cases = [
+            (FanexError::PoolPriceUnderShare, 7042, "PoolPriceUnderShare"),
+            (FanexError::CurveNotMigratable, 7043, "CurveNotMigratable"),
+            (FanexError::MigrationListInvalid, 7044, "MigrationListInvalid"),
+            (FanexError::MigrationCashShort, 7045, "MigrationCashShort"),
+            (FanexError::MigrationProofInvalid, 7046, "MigrationProofInvalid"),
+            (FanexError::MigrationAlreadyClaimed, 7047, "MigrationAlreadyClaimed"),
         ];
         for (error, code, name) in cases {
             assert_eq!(u32::from(error), code, "{name}");

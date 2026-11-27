@@ -127,7 +127,8 @@ pub struct Raise {
     /// this raise goes back. `Pubkey::default()` on a raise written before
     /// 2026-10-21: its rent stays where it is (`tracks_rent`).
     pub rent_payer: Pubkey,
-    /// `Position` accounts of this raise that exist, the pool's own included.
+    /// `Position` accounts of this raise that exist, the pool's own included, plus a migrated
+    /// raise's `RaiseMigration` until its last entry is claimed.
     pub open_positions: u32,
     /// `Month` accounts of this raise that exist.
     pub live_months: u16,
@@ -135,7 +136,12 @@ pub struct Raise {
     /// Room to grow without a layout break.
     /// Term-month bitmap of explicit write-offs, including zero-due pointer advances (M-01).
     pub written_off_months: u64,
-    pub reserved: [u8; 82],
+    /// The creator's money the escrow holds because its associated USDC account could not take it when
+    /// `finalize` or `close_raise` paid it (owner reassigned, frozen, closed): `pay_creator_unpaid` pays it,
+    /// anyone sending it, once that account is the creator's again, and `close_raise_accounts` waits for it
+    /// (the internal audit of 2026-11-20, F01). Taken from `reserved` (82 until N+4).
+    pub creator_unpaid: u64,
+    pub reserved: [u8; 74],
 }
 
 impl Raise {
@@ -240,6 +246,15 @@ impl Position {
         Ok(())
     }
 
+    /// A migration entry's units joining the holding (`claim_migrated_position`): settled first, then the units
+    /// added with no debt of their own, since they have been outstanding from the migration on, so they collect
+    /// every credit the raise made since, however late the claim lands.
+    pub fn add_migrated_units(&mut self, acc: u128, units: u64) -> Result<()> {
+        self.settle(acc)?;
+        self.units = add(self.units, units)?;
+        Ok(())
+    }
+
     /// Settles and hands over everything pending: the caller moves that much USDC.
     pub fn take_pending(&mut self, acc: u128) -> Result<u64> {
         self.settle(acc)?;
@@ -286,6 +301,43 @@ pub struct PendingAdmin {
     pub bump: u8,
 }
 
+/// The list a video curve's move into a raise committed to ([RAISE_MIGRATION_SEED, raise]; Rick, 2026-11-25):
+/// `migrate_curve_to_raise` writes it with the raise, each holder's `claim_migrated_position` proves its
+/// `(index, owner, units)` against `root` and sets its bit, and the claim that sets the last bit closes it, its
+/// rent back to `rent_payer`. The list lives off chain, published before the vault signs; the program keeps its
+/// root, its size and what was claimed.
+#[account]
+#[derive(InitSpace)]
+pub struct RaiseMigration {
+    pub raise: Pubkey,
+    /// The `CurveUsdc` the raise came from, and its mint.
+    pub curve: Pubkey,
+    pub mint: Pubkey,
+    /// The root of the sorted-pair keccak256 tree of the list's leaves (`migration::leaf`).
+    pub root: [u8; 32],
+    /// Entries in the list, 1 to `MAX_MIGRATED_ALLOCATIONS`; indices run 0..allocations.
+    pub allocations: u16,
+    /// Bit `i` set once entry `i` is claimed.
+    pub claimed: u64,
+    /// The units the list hands out, `Raise.units_outstanding` at the migration, and those claimed so far.
+    pub units_total: u64,
+    pub units_claimed: u64,
+    pub rent_payer: Pubkey,
+    pub bump: u8,
+    pub reserved: [u8; 32],
+}
+
+impl RaiseMigration {
+    /// Every entry's bit, for a list of `allocations` entries.
+    pub fn full_map(allocations: u16) -> u64 {
+        if allocations as u32 >= u64::BITS {
+            u64::MAX
+        } else {
+            (1u64 << allocations) - 1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,7 +345,7 @@ mod tests {
     /// A change here is a layout break for every account already on chain:
     /// take the bytes from `reserved` instead. Counted by hand, field by field
     /// (Pubkey 32, u128 16, u64/i64 8, u32 4, u16 2, u8/bool/enum 1, [T; n] n x T):
-    /// RaiseConfig 4x32 + 8 + 2 + 1 + 1 = 140, then `reserved` 128 (N+3); Raise 425 (297 before the rent fields, then 32 + 4 + 2 + 8 + 82); Position 177;
+    /// RaiseConfig 4x32 + 8 + 2 + 1 + 1 = 140, then `reserved` 128 (N+3); Raise 425 (297 before the rent fields, then 32 + 4 + 2 + 8 + 8 + 74); Position 177;
     /// Month 119 (87, then `reserved` 32, 2026-10-29); PendingAdmin 32 + 32 + 1 = 65.
     #[test]
     fn layouts_are_pinned() {
@@ -302,6 +354,30 @@ mod tests {
         assert_eq!(Position::INIT_SPACE, 177);
         assert_eq!(Month::INIT_SPACE, 119);
         assert_eq!(PendingAdmin::INIT_SPACE, 65);
+        assert_eq!(RaiseMigration::INIT_SPACE, 219);
+    }
+
+    /// A claim landing after a month was credited still collects that month: the migrated units were outstanding
+    /// since the migration, unlike units bought later, whose debt starts at the accumulator.
+    #[test]
+    fn migrated_units_collect_what_accrued_before_their_claim() {
+        let acc = accrual::acc_increment(500_000, 1_000_000).unwrap(); // USD 0.50 credited over 1 quota
+        let mut late = Position::default();
+        late.add_migrated_units(acc, 1_000_000).unwrap();
+        late.settle(acc).unwrap();
+        assert_eq!(late.pending, 500_000);
+
+        let mut bought = Position::default();
+        bought.set_units(acc, 1_000_000).unwrap();
+        bought.settle(acc).unwrap();
+        assert_eq!(bought.pending, 0);
+    }
+
+    #[test]
+    fn a_full_claimed_map_has_one_bit_per_entry() {
+        assert_eq!(RaiseMigration::full_map(1), 0b1);
+        assert_eq!(RaiseMigration::full_map(15), 0x7fff);
+        assert_eq!(RaiseMigration::full_map(64), u64::MAX);
     }
 
     /// `reserved` was appended after `bump`: every field before it keeps its offset (87 bytes, then 32).
@@ -352,11 +428,30 @@ mod tests {
         AnchorDeserialize::try_from_slice(&[0u8; Raise::INIT_SPACE]).unwrap()
     }
 
-    /// The three rent fields took their bytes from `reserved` (128 until 2026-10-21), so the size
-    /// above and every account already on chain stayed as they were.
+    /// The three rent fields, the write-off bitmap and `creator_unpaid` (N+4) took their bytes from
+    /// `reserved` (128 until 2026-10-21), so the size above and every account already on chain stayed as
+    /// they were.
     #[test]
     fn the_rent_fields_took_their_bytes_from_reserved() {
-        assert_eq!(32 + 4 + 2 + 8 + zero_raise().reserved.len(), 128);
+        assert_eq!(32 + 4 + 2 + 8 + 8 + zero_raise().reserved.len(), 128);
+    }
+
+    /// `creator_unpaid` sits where the first 8 of the old 82 reserved bytes were: at 343 of the data,
+    /// after the write-off bitmap, so a `Raise` written before N+4 reads it as zero and every other
+    /// field keeps its offset.
+    #[test]
+    fn creator_unpaid_reads_the_first_eight_of_the_old_reserved_bytes() {
+        let mut raise = zero_raise();
+        raise.written_off_months = u64::MAX;
+        raise.creator_unpaid = 0x0102_0304_0506_0708;
+        let mut bytes = Vec::new();
+        raise.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 425);
+        assert_eq!(&bytes[335..343], &[0xff; 8], "the bitmap ends at 343");
+        assert_eq!(u64::from_le_bytes(bytes[343..351].try_into().unwrap()), 0x0102_0304_0506_0708);
+        assert_eq!(&bytes[351..], &[0u8; 74]);
+        // An account from before N+4, its reserved bytes all zero, owes the creator nothing.
+        assert_eq!(zero_raise().creator_unpaid, 0);
     }
 
     #[test]

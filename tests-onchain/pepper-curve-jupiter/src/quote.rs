@@ -429,7 +429,9 @@ pub(crate) mod tests {
             ),
             Err(Refusal::CurvePaused)
         );
-        for phase in 1..=3 {
+        // 4 is a video curve handed to a raise (`migrate_curve_to_raise`, 2026-11-25): it never trades again, and the
+        // SDK reads it as any other phase but Bonding, with no change of its own.
+        for phase in 1..=4 {
             assert_eq!(
                 check_tradeable(&CurveUsdc { phase, ..curve }, &config, after),
                 Err(Refusal::NotBonding { phase })

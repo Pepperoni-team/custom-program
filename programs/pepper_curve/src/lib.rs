@@ -102,6 +102,7 @@ pub mod raise;
 use instructions::*;
 use raise::instructions::*;
 pub use raise::{RaiseParams, TierInput};
+pub use raise::instructions::migrate::MigrateCurveParams;
 
 declare_id!("CDPwGWGWbAE8FL5f2oVdzfkTutrnsKJcAcgqWktC3dwZ");
 
@@ -476,7 +477,8 @@ pub mod pepper_curve {
 
     // ── The revenue raise (upgrade N+3; docs/solana/PEPPER-RAISE-PROGRAM.md) ──
     // The separate `pepper_raise` program's 26 instructions, appended after every other one, their
-    // handlers in `raise/instructions/`. Four take a raise name, the curves holding theirs.
+    // handlers in `raise/instructions/`. Four take a raise name, the curves holding theirs. N+4 appends
+    // `pay_creator_unpaid` after them.
 
     // Config / admin
     pub fn initialize_raise_config(
@@ -604,5 +606,30 @@ pub mod pepper_curve {
 
     pub fn close_raise_accounts(ctx: Context<CloseRaiseAccounts>) -> Result<()> {
         raise::instructions::rent::close_raise_accounts(ctx)
+    }
+
+    // ── N+4: the creator's money no longer gates a raise (the internal audit of 2026-11-20, F01) ──
+    /// Pay the creator what `finalize` or `close_raise` kept in the escrow because its associated USDC
+    /// account could not take it (`Raise.creator_unpaid`), into that account once it can; anyone sends it.
+    pub fn pay_creator_unpaid(ctx: Context<PayCreatorUnpaid>) -> Result<()> {
+        raise::instructions::finalize::pay_creator_unpaid(ctx)
+    }
+
+    // ── A video curve's move into a raise (Rick, 2026-11-25; the spec 2026-11-25-video-curves-to-raise-design.md) ──
+    /// The vault hands a paused video curve in Bonding to a new active raise: its cash into the guarantee and the
+    /// pool, its holders' quotas committed by the list's root, the curve's phase `PHASE_MIGRATED_TO_RAISE`.
+    pub fn migrate_curve_to_raise(ctx: Context<MigrateCurveToRaise>, params: MigrateCurveParams) -> Result<()> {
+        raise::instructions::migrate::migrate_curve_to_raise(ctx, params)
+    }
+
+    /// An entry of a migrated raise's list, proved against its root, gives its owner its units, once; anyone sends it.
+    pub fn claim_migrated_position(
+        ctx: Context<ClaimMigratedPosition>,
+        index: u16,
+        owner: Pubkey,
+        units: u64,
+        proof: Vec<[u8; 32]>,
+    ) -> Result<()> {
+        raise::instructions::migrate::claim_migrated_position(ctx, index, owner, units, proof)
     }
 }

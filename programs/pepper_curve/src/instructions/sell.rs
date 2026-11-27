@@ -1,5 +1,5 @@
 use anchor_lang::prelude::*;
-use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
+use anchor_spl::token::{self, Mint, Token, TokenAccount, TransferChecked};
 
 use crate::constants::*;
 use crate::errors::FanexError;
@@ -85,16 +85,18 @@ pub fn handler<'info>(
     require!(seller_proceeds >= min_sol_out, FanexError::SlippageExceeded);
 
     // 1) Pull tokens back into the curve vault (seller authority).
-    token::transfer(
+    token::transfer_checked(
         CpiContext::new(
             ctx.accounts.token_program.to_account_info(),
-            Transfer {
+            TransferChecked {
                 from: ctx.accounts.seller_token_account.to_account_info(),
+                mint: ctx.accounts.mint.to_account_info(),
                 to: ctx.accounts.token_vault.to_account_info(),
                 authority: ctx.accounts.seller.to_account_info(),
             },
         ),
         token_in,
+        TOKEN_DECIMALS,
     )?;
 
     // 2) Pay SOL out of the program-owned vault; `sol_out <= real_sol_reserves`

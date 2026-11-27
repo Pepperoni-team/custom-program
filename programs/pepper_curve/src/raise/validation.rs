@@ -122,6 +122,26 @@ pub fn is_associated_token_account(account: &Pubkey, owner: &Pubkey, mint: &Pubk
     *account == anchor_spl::associated_token::get_associated_token_address(owner, mint)
 }
 
+/// Whether the account at the creator's associated address can take a payment now: a live token
+/// account of the classic token program (`program_owner`), of `mint`, still owned by `creator` and not
+/// frozen. On Tokenkeg the creator can reassign that account's owner (`SetAuthority(AccountOwner)`),
+/// USDC's freeze authority can freeze it, and its owner can close it; none of those may stop a raise,
+/// so `finalize` and `close_raise` keep the creator's money in the escrow instead (`Raise.creator_unpaid`)
+/// and `pay_creator_unpaid` pays it once this reads true again (the internal audit of 2026-11-20, F01).
+/// The address itself is checked apart (`is_associated_token_account`): a caller who passes another
+/// account is refused, never deferred.
+pub fn creator_account_payable(program_owner: &Pubkey, data: &[u8], creator: &Pubkey, mint: &Pubkey) -> bool {
+    use anchor_lang::solana_program::program_pack::Pack;
+    use anchor_spl::token::spl_token::state::Account as SplTokenAccount;
+    if *program_owner != anchor_spl::token::ID {
+        return false;
+    }
+    match SplTokenAccount::unpack(data) {
+        Ok(account) => account.mint == *mint && account.owner == *creator && !account.is_frozen(),
+        Err(_) => false,
+    }
+}
+
 // ── The config's birth (internal audit of 2026-10-29), copied from `pepper_dividends` ──
 
 /// The bytes of a ProgramData before the program's ELF (`UpgradeableLoaderState::
@@ -302,6 +322,42 @@ mod tests {
         let pda = Pubkey::find_program_address(&[b"vault"], &crate::ID).0;
         let pda_ata = anchor_spl::associated_token::get_associated_token_address(&pda, &mint);
         assert!(is_associated_token_account(&pda_ata, &pda, &mint));
+    }
+
+    /// F01 (the internal audit of 2026-11-20): only the creator's own live, unfrozen account of the mint
+    /// takes a payment; every other state of the address defers it.
+    #[test]
+    fn only_the_creators_own_unfrozen_account_of_the_mint_is_payable() {
+        use anchor_lang::solana_program::program_option::COption;
+        use anchor_lang::solana_program::program_pack::Pack;
+        use anchor_spl::token::spl_token::state::{Account as SplTokenAccount, AccountState};
+        let (creator, mint, other) = (Pubkey::new_unique(), Pubkey::new_unique(), Pubkey::new_unique());
+        let packed = |owner: Pubkey, mint: Pubkey, state: AccountState| {
+            let account = SplTokenAccount {
+                mint,
+                owner,
+                amount: 7,
+                delegate: COption::None,
+                state,
+                is_native: COption::None,
+                delegated_amount: 0,
+                close_authority: COption::None,
+            };
+            let mut data = vec![0u8; SplTokenAccount::LEN];
+            SplTokenAccount::pack(account, &mut data).unwrap();
+            data
+        };
+        let token = anchor_spl::token::ID;
+        let live = packed(creator, mint, AccountState::Initialized);
+        assert!(creator_account_payable(&token, &live, &creator, &mint));
+        // Its owner reassigned, frozen, of another mint.
+        assert!(!creator_account_payable(&token, &packed(other, mint, AccountState::Initialized), &creator, &mint));
+        assert!(!creator_account_payable(&token, &packed(creator, mint, AccountState::Frozen), &creator, &mint));
+        assert!(!creator_account_payable(&token, &packed(creator, other, AccountState::Initialized), &creator, &mint));
+        // Closed (the system program's, no data) or never opened, or the right bytes under another program.
+        assert!(!creator_account_payable(&anchor_lang::system_program::ID, &[], &creator, &mint));
+        assert!(!creator_account_payable(&token, &vec![0u8; SplTokenAccount::LEN], &creator, &mint));
+        assert!(!creator_account_payable(&other, &live, &creator, &mint));
     }
 
     #[test]

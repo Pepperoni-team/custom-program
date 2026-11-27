@@ -256,6 +256,10 @@ pub const PHASE_BONDING: u8 = 0;
 pub const PHASE_GRADUATING: u8 = 1;
 pub const PHASE_GRADUATED: u8 = 2;
 pub const PHASE_POOL_CREATED: u8 = 3;
+/// A video curve handed to a raise by `migrate_curve_to_raise` (Rick, 2026-11-25): its cash moved to the raise's
+/// guarantee and pool, its holders' quotas there. Every swap, the graduation and the creator raise's close require
+/// another phase, so the curve never trades again; the Jupiter SDK reads any phase but Bonding as not tradeable.
+pub const PHASE_MIGRATED_TO_RAISE: u8 = 4;
 
 /// The `version` byte every USDC account opens with (§10.2): 1, the layout `state.rs` pins.
 pub const USDC_ACCOUNT_VERSION: u8 = 1;

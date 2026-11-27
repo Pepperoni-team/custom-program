@@ -75,6 +75,16 @@ pub const DUE_DAY_OF_SECOND_MONTH: i64 = 6;
 /// on the attester (`ledger::close_fallback_ts`, controller ruling P1).
 pub const CLOSE_FALLBACK_DAYS: i64 = 90;
 
+// ── A video curve's move into a raise (docs/superpowers/specs/2026-11-25-video-curves-to-raise-design.md) ──
+/// The record of a migrated raise's list: [RAISE_MIGRATION_SEED, raise].
+pub const RAISE_MIGRATION_SEED: &[u8] = b"raise_migration";
+/// Opens every leaf of a migration list, so no other tree's leaf proves one.
+pub const MIGRATION_LEAF_DOMAIN: &[u8] = b"pepper:raise-migration:v1";
+/// The claimed map is one u64: at most 64 holders a migrated raise.
+pub const MAX_MIGRATED_ALLOCATIONS: u16 = 64;
+/// A proof of 64 leaves is 6 levels; more is refused before any hash.
+pub const MAX_MIGRATION_PROOF: usize = 6;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +100,14 @@ mod tests {
         assert_eq!(POOL_SEED, b"pool");
         assert_eq!(PAYOUTS_SEED, b"payouts");
         assert_eq!(PENDING_ADMIN_SEED, b"pending_admin");
+        assert_eq!(RAISE_MIGRATION_SEED, b"raise_migration");
+        assert_eq!(MIGRATION_LEAF_DOMAIN, b"pepper:raise-migration:v1");
+    }
+
+    #[test]
+    fn a_migration_list_fits_the_claimed_map_and_its_proof_depth() {
+        assert_eq!(MAX_MIGRATED_ALLOCATIONS as u32, u64::BITS);
+        assert_eq!(1usize << MAX_MIGRATION_PROOF, MAX_MIGRATED_ALLOCATIONS as usize);
     }
 
     #[test]

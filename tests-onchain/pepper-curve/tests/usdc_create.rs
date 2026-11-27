@@ -628,8 +628,9 @@ fn without_metaplex_a_valid_launch_fails_only_at_the_metaplex_cpi() {
         TransactionError::InstructionError(_, _) => {}
         other => panic!("expected the Metaplex CPI to fail, got {other:?}"),
     }
-    // Both mints went through, so every check had passed: the call after them is Metaplex's.
-    let mints = failed.meta.logs.iter().filter(|line| line.as_str() == "Program log: Instruction: MintTo").count();
+    // Both mints went through, so every check had passed: the call after them is Metaplex's. `MintToChecked`
+    // since N+4's code, the supply minted at its decimals (SOLANA-BEST-PRACTICES.md §13).
+    let mints = failed.meta.logs.iter().filter(|line| line.as_str() == "Program log: Instruction: MintToChecked").count();
     assert_eq!(mints, 2, "{}", failed.meta.logs.join("\n"));
 }
 

@@ -8,6 +8,11 @@
 //! Arrears stay payable after close while quotas remain; with no quotas, explicit
 //! write-offs retire the debt. Once no month is left, any fan's position
 //! closes with everything it is owed.
+//!
+//! Since N+4 (the internal audit of 2026-11-20, F01) the close never depends on
+//! the creator's USDC account: what goes to the creator is paid into it when it
+//! can take a payment, and otherwise moved into the escrow and added to
+//! `Raise.creator_unpaid`, for `pay_creator_unpaid`.
 
 use anchor_lang::prelude::*;
 use anchor_spl::token::{Mint, Token, TokenAccount};
@@ -16,7 +21,8 @@ use crate::raise::accrual::{acc_increment, rounding_remainder};
 use crate::raise::checked::{add, sub};
 use crate::raise::constants::*;
 use crate::errors::FanexError;
-use crate::raise::events::{Claimed, RaiseClosed};
+use crate::raise::events::{Claimed, CreatorPaymentDeferred, RaiseClosed};
+use crate::raise::instructions::finalize::creator_destination;
 use crate::raise::instructions::pool::sweep_pool;
 use crate::raise::ledger::{closable, has_open_months, pool_destination, PoolDestination};
 use crate::raise::state::*;
@@ -52,16 +58,19 @@ pub struct CloseRaise<'info> {
     #[account(mut, seeds = [PAYOUTS_SEED, raise.key().as_ref()], bump = raise.payouts_bump)]
     pub payouts_vault: Box<Account<'info, TokenAccount>>,
 
-    /// The creator's associated USDC account (the internal audit of 2026-10-29).
-    #[account(
-        mut,
-        token::mint = usdc_mint,
-        constraint = creator_usdc.owner == raise.creator @ FanexError::RaiseAccountMismatch,
-        constraint = is_associated_token_account(&creator_usdc.key(), &raise.creator, &usdc_mint.key()) @ FanexError::RaiseAccountMismatch
-    )]
-    pub creator_usdc: Box<Account<'info, TokenAccount>>,
+    /// CHECK: read by hand, its address bound by `finalize::creator_destination`.
+    /// The creator's associated USDC account, that address or `RaiseAccountMismatch` (the internal
+    /// audit of 2026-10-29); paid only when it can take a payment, what the creator is owed moved into
+    /// the escrow otherwise (F01, 2026-11-20).
+    #[account(mut)]
+    pub creator_usdc: UncheckedAccount<'info>,
 
     pub token_program: Program<'info, Token>,
+
+    /// Where the creator's money waits when its account cannot take it (N+4): appended after the
+    /// accounts of before, so their places do not move.
+    #[account(mut, seeds = [ESCROW_SEED, raise.key().as_ref()], bump = raise.escrow_bump)]
+    pub escrow: Box<Account<'info, TokenAccount>>,
 }
 
 pub fn close_raise(ctx: Context<CloseRaise>) -> Result<()> {
@@ -81,7 +90,17 @@ pub fn close_raise(ctx: Context<CloseRaise>) -> Result<()> {
     let mint = ctx.accounts.usdc_mint.to_account_info();
     let payouts_vault = ctx.accounts.payouts_vault.to_account_info();
     let pool_vault = ctx.accounts.pool_vault.to_account_info();
-    let creator_usdc = ctx.accounts.creator_usdc.to_account_info();
+    // Every leg owed to the creator lands in its account when that can take it, else in the escrow.
+    let creator_payable = creator_destination(
+        &ctx.accounts.creator_usdc.to_account_info(),
+        &ctx.accounts.raise.creator,
+        &ctx.accounts.usdc_mint.key(),
+    )?;
+    let creator_usdc = if creator_payable {
+        ctx.accounts.creator_usdc.to_account_info()
+    } else {
+        ctx.accounts.escrow.to_account_info()
+    };
     let authority = ctx.accounts.raise.to_account_info();
     // The vault, not the counter: whatever was sent to it straight is shared too.
     let pool_vault_before = ctx.accounts.pool_vault.amount;
@@ -141,6 +160,7 @@ pub fn close_raise(ctx: Context<CloseRaise>) -> Result<()> {
         signer,
     )?;
 
+    let deferred = if creator_payable { 0 } else { add(to_creator, guarantee_left)? };
     let raise = &mut ctx.accounts.raise;
     if distributed > 0 {
         let increment = acc_increment(distributed, fan_units)?;
@@ -155,8 +175,12 @@ pub fn close_raise(ctx: Context<CloseRaise>) -> Result<()> {
     raise.pool_usdc = 0;
     raise.state = RaiseState::Closed;
     raise.closed_at = now;
+    raise.creator_unpaid = add(raise.creator_unpaid, deferred)?;
 
     emit!(RaiseClosed { raise: raise_key, distributed, to_creator, guarantee_returned: guarantee_left });
+    if deferred > 0 {
+        emit!(CreatorPaymentDeferred { raise: raise_key, amount: deferred, creator_unpaid: raise.creator_unpaid });
+    }
     Ok(())
 }
 
