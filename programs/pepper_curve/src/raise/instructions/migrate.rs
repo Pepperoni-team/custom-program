@@ -10,6 +10,11 @@
 //!   to `PHASE_MIGRATED_TO_RAISE`, which every swap and graduation refuses. The vault signs the raise's last month,
 //!   the token's (D4), never a term: executed later than its list was computed for, the raise pays fewer months to
 //!   the same end, and under 24 the migration is refused (2026-11-26).
+//! - N+5 (the spec 2026-11-29): the raise keeps selling to its token's objective, `max_units` above the list's units
+//!   and a sale ending at the token's end (`buy_open_quotas`, open_sale.rs), and the creator is paid first what its
+//!   split would have taken on the curve's buys after its creator raise closed (D22). Since the eighth internal round
+//!   (2026-11-30) the program holds the terms to D18 and D19 itself: `max_units` keeps each list quota's yield at the
+//!   curve's share today, and the sale ends exactly at the token's end.
 //! - `claim_migrated_position`, anyone's (the keeper sends them): an entry proved against the root gives its owner
 //!   its units, once.
 //!
@@ -21,10 +26,11 @@ use anchor_spl::token::{Mint, Token, TokenAccount};
 
 use crate::constants::{CURVE_SEED, FAN_LED_PLACEHOLDER_SEED, PHASE_BONDING, PHASE_MIGRATED_TO_RAISE, USDC_CONFIG_SEED, USDC_VAULT_SEED};
 use crate::errors::FanexError;
-use crate::raise::calendar::first_paying_month;
+use crate::raise::calendar::{first_paying_month, month_start_ts};
 use crate::raise::checked::{add, mul_div, sub};
 use crate::raise::constants::*;
-use crate::raise::events::{CurveMigratedToRaise, MigratedPositionClaimed};
+use crate::raise::events::{CreatorPaymentDeferred, CurveMigratedToRaise, MigratedPositionClaimed};
+use crate::raise::instructions::finalize::creator_destination;
 use crate::raise::migration;
 use crate::raise::money::close_split;
 use crate::raise::pool_math::virtual_units_for;
@@ -47,6 +53,17 @@ pub struct MigrateCurveParams {
     pub units_total: u64,
     pub allocations: u16,
     pub root: [u8; 32],
+    /// The quotas of a full raise, `ceil(units_total × share_bps / the curve's share today)`, so each list quota keeps
+    /// the yield it had on the curve (the spec 2026-11-29, D18: a share of 9,400, the 94% a curve pays at its
+    /// objective); the program refuses any other (the eighth internal round). At least `units_total`; equal, at
+    /// today's share, sells nothing after.
+    pub max_units: u64,
+    /// The end of the open sale (D19): zero when `max_units == units_total`, otherwise the first second of the month
+    /// after `term_end_month`, the token's end, and no other (the eighth internal round).
+    pub sale_end: i64,
+    /// What the creator's split would have paid on the curve's buys after its creator raise closed, its own excluded
+    /// (D22), paid out of the cash before the guarantee and the pool.
+    pub to_creator: u64,
 }
 
 #[derive(Accounts)]
@@ -128,6 +145,12 @@ pub struct MigrateCurveToRaise<'info> {
     )]
     pub migration: Box<Account<'info, RaiseMigration>>,
 
+    /// CHECK: read by hand, its address bound by `creator_destination` to the creator's associated USDC account.
+    /// D22's payment lands there when it can take one, or stays in the escrow as `creator_unpaid`, so nothing the
+    /// creator or a freeze does to it can stop the migration.
+    #[account(mut)]
+    pub creator_usdc: UncheckedAccount<'info>,
+
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
 }
@@ -157,20 +180,48 @@ pub fn migrate_curve_to_raise(ctx: Context<MigrateCurveToRaise>, params: Migrate
     require!(
         (SHARE_BPS_MIN..=SHARE_BPS_MAX).contains(&params.share_bps)
             && (1..=MAX_MIGRATED_ALLOCATIONS).contains(&params.allocations)
-            && params.units_total > 0,
+            && params.units_total > 0
+            && params.max_units >= params.units_total,
         FanexError::MigrationListInvalid
     );
+    // Each list quota keeps the monthly yield it had on the curve (the spec's D18; the eighth internal round's AN5-F02): a
+    // full raise paying `share_bps` counts `ceil(units_total x share_bps / the curve's share today)` quotas, so a share
+    // signed beside other quotas (today's beside D18's, which would pay the list an eighth of its due for good) is
+    // refused, whatever tool built the terms.
+    let share_today = migration::share_today_bps(ctx.accounts.curve.creator_received_usdc, ctx.accounts.curve.creator_target_usdc)?;
+    require!(
+        params.max_units == migration::full_raise_units(params.units_total, params.share_bps, share_today)?,
+        FanexError::MigrationListInvalid
+    );
+    // The open sale (D19): none with nothing left to sell; otherwise to the token's end, the first second of the month
+    // after its last (Rick, 2026-11-29: «impostiamo le scadenze di tutti i tokens come sono»), and no other end. The
+    // term check above puts that end two years ahead at least.
+    let token_end = params
+        .term_end_month
+        .checked_add(1)
+        .map(month_start_ts)
+        .ok_or(FanexError::MigrationListInvalid)?;
+    let sale_end = if params.max_units == params.units_total { 0 } else { token_end };
+    require!(params.sale_end == sale_end, FanexError::MigrationListInvalid);
 
     // What the units would have cost in the raise: the money the split is taken from.
     let fan_paid = mul_div(params.units_total, FIRST_TIER_PRICE, QUOTA_UNITS)?;
+    let fan_max = mul_div(params.max_units, FIRST_TIER_PRICE, QUOTA_UNITS)?;
     let split = close_split(fan_paid)?;
     let cash = ctx.accounts.curve.real_usdc_reserves;
-    require!(cash >= add(split.to_guarantee, split.to_pool)?, FanexError::MigrationCashShort);
-    let pool_usdc = sub(cash, split.to_guarantee)?;
+    // D22's payment comes first, then the guarantee and the pool's 10 of 110 must still be covered.
+    require!(cash >= add(add(params.to_creator, split.to_guarantee)?, split.to_pool)?, FanexError::MigrationCashShort);
+    let pool_usdc = sub(sub(cash, params.to_creator)?, split.to_guarantee)?;
     let virtual_units = virtual_units_for(pool_usdc, params.units_total, fan_paid)?;
+    let creator_payable = creator_destination(
+        &ctx.accounts.creator_usdc.to_account_info(),
+        &ctx.accounts.curve.creator,
+        &ctx.accounts.usdc_mint.key(),
+    )?;
 
-    // The curve's whole vault leaves it: the guarantee's part, then everything else into the pool. USDC sent to the
-    // vault outside its counter lands in the pool's vault outside `pool_usdc`, shared at close as any such USDC is.
+    // The curve's whole vault leaves it: the creator's part of the buys after its raise closed (D22), to its account
+    // or kept in the escrow; the guarantee's part; then everything else into the pool. USDC sent to the vault outside
+    // its counter lands in the pool's vault outside `pool_usdc`, shared at close as any such USDC is.
     let mint = ctx.accounts.curve.mint;
     let curve_bump = ctx.accounts.curve.bump;
     let curve_seeds: &[&[&[u8]]] = &[&[CURVE_SEED, mint.as_ref(), &[curve_bump]]];
@@ -179,6 +230,10 @@ pub fn migrate_curve_to_raise(ctx: Context<MigrateCurveToRaise>, params: Migrate
     let curve_vault = ctx.accounts.curve_usdc_vault.to_account_info();
     let curve_authority = ctx.accounts.curve.to_account_info();
     let vault_balance = ctx.accounts.curve_usdc_vault.amount;
+    let creator_destination_account =
+        if creator_payable { ctx.accounts.creator_usdc.to_account_info() } else { ctx.accounts.escrow.to_account_info() };
+    let deferred = if creator_payable { 0 } else { params.to_creator };
+    usdc_transfer(&token_program, &usdc_mint, &curve_vault, &creator_destination_account, &curve_authority, params.to_creator, curve_seeds)?;
     usdc_transfer(&token_program, &usdc_mint, &curve_vault, &ctx.accounts.guarantee_vault.to_account_info(), &curve_authority, split.to_guarantee, curve_seeds)?;
     usdc_transfer(
         &token_program,
@@ -186,7 +241,7 @@ pub fn migrate_curve_to_raise(ctx: Context<MigrateCurveToRaise>, params: Migrate
         &curve_vault,
         &ctx.accounts.pool_vault.to_account_info(),
         &curve_authority,
-        sub(vault_balance, split.to_guarantee)?,
+        sub(sub(vault_balance, params.to_creator)?, split.to_guarantee)?,
         curve_seeds,
     )?;
 
@@ -209,10 +264,13 @@ pub fn migrate_curve_to_raise(ctx: Context<MigrateCurveToRaise>, params: Migrate
     raise.term_months = term_months;
     raise.deadline = now;
     raise.tier_count = 1;
-    raise.tiers[0] = Tier { units: params.units_total, price: FIRST_TIER_PRICE, sold: params.units_total };
-    raise.max_units = params.units_total;
+    // One tier at USD 1 a quota: the list's quotas sold, the rest for the open sale (D17).
+    raise.tiers[0] = Tier { units: params.max_units, price: FIRST_TIER_PRICE, sold: params.units_total };
+    raise.max_units = params.max_units;
     raise.min_creator_part = 0;
-    raise.fan_max = fan_paid;
+    raise.fan_max = fan_max;
+    raise.sale_end = params.sale_end;
+    raise.creator_unpaid = deferred;
     raise.sold_units = params.units_total;
     raise.fan_paid = fan_paid;
     raise.creator_part = split.creator_part;
@@ -266,7 +324,13 @@ pub fn migrate_curve_to_raise(ctx: Context<MigrateCurveToRaise>, params: Migrate
         pool_usdc,
         virtual_units,
         allocations: params.allocations,
+        max_units: params.max_units,
+        sale_end: params.sale_end,
+        to_creator: params.to_creator,
     });
+    if deferred > 0 {
+        emit!(CreatorPaymentDeferred { raise: raise_key, amount: deferred, creator_unpaid: deferred });
+    }
     Ok(())
 }
 

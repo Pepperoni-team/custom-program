@@ -622,6 +622,12 @@ pub mod pepper_curve {
         raise::instructions::migrate::migrate_curve_to_raise(ctx, params)
     }
 
+    /// A purchase in a migrated raise's open sale (the spec 2026-11-29): quotas at USD 1 until the token's objective or
+    /// its end, split at once as a close splits, locked out of the pool until the sale is over.
+    pub fn buy_open_quotas(ctx: Context<BuyOpenQuotas>, max_cost: u64, min_units: u64) -> Result<()> {
+        raise::instructions::open_sale::buy_open_quotas(ctx, max_cost, min_units)
+    }
+
     /// An entry of a migrated raise's list, proved against its root, gives its owner its units, once; anyone sends it.
     pub fn claim_migrated_position(
         ctx: Context<ClaimMigratedPosition>,

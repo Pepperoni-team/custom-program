@@ -205,6 +205,57 @@ pub struct CurveMigratedToRaise {
     pub pool_usdc: u64,
     pub virtual_units: u64,
     pub allocations: u16,
+    /// The quotas at a full raise and the end of its open sale (N+5): `units_total` and zero when nothing is sold after.
+    pub max_units: u64,
+    pub sale_end: i64,
+    /// The creator's part of the curve's buys after its creator raise closed, paid out of the cash (the spec
+    /// 2026-11-29, D22); kept in the escrow as `creator_unpaid` when its account could not take it.
+    pub to_creator: u64,
+}
+
+/// `buy_open_quotas`: a purchase in a migrated raise's open sale, split as a close splits what fans paid, the creator's
+/// part held in the escrow for its instalments (N+6, D30).
+#[event]
+pub struct OpenQuotasBought {
+    pub raise: Pubkey,
+    pub buyer: Pubkey,
+    pub units: u64,
+    pub cost: u64,
+    /// The creator's 90 of 110, added to `Raise.creator_held` and the buyer's `Position.held` (`to_creator` and a
+    /// `deferred` part in N+5, which paid it at once).
+    pub held: u64,
+    pub to_fanex: u64,
+    pub to_guarantee: u64,
+    pub to_pool: u64,
+}
+
+/// `settle_month` took `instalment` out of `Raise.creator_held` for `month` (N+6; the spec 2026-11-30, D30): `to_creator`
+/// for the part of the month the creator paid, of which `deferred` stayed in the escrow as `creator_unpaid` because
+/// its account could not take it, and `to_fans` into the pool's vault beside the curve (`pool_aside`). At the close
+/// (`month` `CLOSE_MONTH`) what was still held: to the fans' quotas, or to the creator when no fan holds one.
+/// `creator_held` is what is left.
+#[event]
+pub struct InstalmentReleased {
+    pub raise: Pubkey,
+    pub month: u32,
+    pub instalment: u64,
+    pub to_creator: u64,
+    pub to_fans: u64,
+    pub deferred: u64,
+    pub creator_held: u64,
+}
+
+/// `sell_to_pool` sold `sale_units` units `seller` had bought in the open sale, and their part of the creator's held
+/// money, `amount`, moved from the escrow into the pool's vault beside the curve (N+6, D30). `creator_held` and
+/// `pool_aside` are the raise's after it.
+#[event]
+pub struct InstalmentsForfeited {
+    pub raise: Pubkey,
+    pub seller: Pubkey,
+    pub sale_units: u64,
+    pub amount: u64,
+    pub creator_held: u64,
+    pub pool_aside: u64,
 }
 
 /// `claim_migrated_position` gave `owner` the `units` of entry `index` of the raise's migration list.

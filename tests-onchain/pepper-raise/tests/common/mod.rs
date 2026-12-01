@@ -741,8 +741,11 @@ impl Env {
         self.send_logged(&[fund], &[creator])
     }
 
-    pub fn settle(&mut self, raise: &Pubkey, month: u32) -> Result<(), TransactionError> {
-        let settle = ix(
+    /// `settle_month`'s instruction; since N+6 the escrow, the pool's vault and the creator's associated USDC account
+    /// ride last, for the month's instalment of what a migrated raise's open sale holds for the creator.
+    pub fn settle_ix(&self, raise: &Pubkey, month: u32) -> Instruction {
+        let creator = self.fetch::<pepper_curve::raise::state::Raise>(raise).creator;
+        ix(
             pepper_curve::accounts::SettleMonth {
                 caller: self.admin.pubkey(),
                 config: config_pda(),
@@ -753,10 +756,23 @@ impl Env {
                 payouts_vault: vault(PAYOUTS_SEED, raise),
                 fee_usdc: self.fee_usdc,
                 token_program: spl_token::id(),
+                escrow: vault(ESCROW_SEED, raise),
+                pool_vault: vault(POOL_SEED, raise),
+                creator_usdc: spl_associated_token_account::get_associated_token_address(&creator, &self.mint),
             },
             pepper_curve::instruction::SettleMonth {},
-        );
+        )
+    }
+
+    pub fn settle(&mut self, raise: &Pubkey, month: u32) -> Result<(), TransactionError> {
+        let settle = self.settle_ix(raise, month);
         self.send(&[settle], &[])
+    }
+
+    /// `settle`, handing back the logs, where its events are.
+    pub fn settle_logged(&mut self, raise: &Pubkey, month: u32) -> Result<Vec<String>, TransactionError> {
+        let settle = self.settle_ix(raise, month);
+        self.send_logged(&[settle], &[])
     }
 
     pub fn replenish(&mut self, creator: &Keypair, creator_usdc: &Pubkey, raise: &Pubkey, amount: u64) -> Result<(), TransactionError> {
@@ -820,6 +836,28 @@ impl Env {
 }
 
 impl Env {
+    /// `sell_to_pool`'s instruction; since N+6 the escrow rides last, where a sale of open-sale units takes their
+    /// part of the creator's held instalments from.
+    pub fn sell_to_pool_ix(&self, raise: &Pubkey, seller: &Pubkey, seller_usdc: &Pubkey, units: u64, min_out: u64, attester: &Pubkey) -> Instruction {
+        ix(
+            pepper_curve::accounts::SellToPool {
+                seller: *seller,
+                attester: *attester,
+                config: config_pda(),
+                usdc_mint: self.mint,
+                raise: *raise,
+                position: position_pda(raise, seller),
+                pool_position: pool_position_pda(raise),
+                pool_vault: vault(POOL_SEED, raise),
+                payouts_vault: vault(PAYOUTS_SEED, raise),
+                seller_usdc: *seller_usdc,
+                token_program: spl_token::id(),
+                escrow: vault(ESCROW_SEED, raise),
+            },
+            pepper_curve::instruction::SellToPool { units, min_out },
+        )
+    }
+
     pub fn sell_to_pool_as(
         &mut self,
         raise: &Pubkey,
@@ -829,23 +867,15 @@ impl Env {
         min_out: u64,
         attester: &Keypair,
     ) -> Result<(), TransactionError> {
-        let sell = ix(
-            pepper_curve::accounts::SellToPool {
-                seller: seller.pubkey(),
-                attester: attester.pubkey(),
-                config: config_pda(),
-                usdc_mint: self.mint,
-                raise: *raise,
-                position: position_pda(raise, &seller.pubkey()),
-                pool_position: pool_position_pda(raise),
-                pool_vault: vault(POOL_SEED, raise),
-                payouts_vault: vault(PAYOUTS_SEED, raise),
-                seller_usdc: *seller_usdc,
-                token_program: spl_token::id(),
-            },
-            pepper_curve::instruction::SellToPool { units, min_out },
-        );
+        let sell = self.sell_to_pool_ix(raise, &seller.pubkey(), seller_usdc, units, min_out, &attester.pubkey());
         self.send(&[sell], &[seller, attester])
+    }
+
+    /// `sell_to_pool` at any price above zero, handing back the logs, where its events are.
+    pub fn sell_to_pool_logged(&mut self, raise: &Pubkey, seller: &Keypair, seller_usdc: &Pubkey, units: u64) -> Result<Vec<String>, TransactionError> {
+        let attester = self.attester.insecure_clone();
+        let sell = self.sell_to_pool_ix(raise, &seller.pubkey(), seller_usdc, units, 1, &attester.pubkey());
+        self.send_logged(&[sell], &[seller, &attester])
     }
 
     /// Sells at any price above zero.

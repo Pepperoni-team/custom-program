@@ -222,6 +222,16 @@ pub enum FanexError {
     MigrationProofInvalid,
     #[msg("This entry of the migration's list is already claimed")]
     MigrationAlreadyClaimed,
+    #[msg("The raise's sale is not open: past its end, sold out, or a raise with none")]
+    SaleClosed,
+    /// N+5's lock on the open sale's quotas, lifted by N+6 (the spec 2026-11-30, D29): raised by nothing, kept so no
+    /// number after it moves.
+    #[msg("Quotas bought in the raise's open sale reach the pool only once the sale is over")]
+    UnitsLocked,
+    /// `close_raise` while the creator's instalments still hold money and a declared month is not settled (N+6, D30):
+    /// each settlement decides whose its instalment is, so anyone settles first.
+    #[msg("Settle every declared month before closing a raise that still holds the creator's instalments")]
+    MonthsUnsettled,
 }
 
 /// The math crate refuses with the program's own codes: a USDC handler maps a `quote_buy` or
@@ -374,6 +384,21 @@ mod graduation_error_tests {
             (FanexError::MigrationCashShort, 7045, "MigrationCashShort"),
             (FanexError::MigrationProofInvalid, 7046, "MigrationProofInvalid"),
             (FanexError::MigrationAlreadyClaimed, 7047, "MigrationAlreadyClaimed"),
+        ];
+        for (error, code, name) in cases {
+            assert_eq!(u32::from(error), code, "{name}");
+            assert_eq!(error.name(), name);
+        }
+    }
+
+    /// Appended after 7047 by the migrated raise's open sale (the spec 2026-11-29, N+5), then after 7049 by its
+    /// instalments (the spec 2026-11-30, N+6).
+    #[test]
+    fn the_open_sale_s_errors_follow_7047() {
+        let cases = [
+            (FanexError::SaleClosed, 7048, "SaleClosed"),
+            (FanexError::UnitsLocked, 7049, "UnitsLocked"),
+            (FanexError::MonthsUnsettled, 7050, "MonthsUnsettled"),
         ];
         for (error, code, name) in cases {
             assert_eq!(u32::from(error), code, "{name}");

@@ -7,6 +7,7 @@ pub mod guarantee;
 pub mod launch;
 pub mod migrate;
 pub mod months;
+pub mod open_sale;
 pub mod pool;
 pub mod rent;
 
@@ -19,5 +20,6 @@ pub use guarantee::*;
 pub use launch::*;
 pub use migrate::*;
 pub use months::*;
+pub use open_sale::*;
 pub use pool::*;
 pub use rent::*;

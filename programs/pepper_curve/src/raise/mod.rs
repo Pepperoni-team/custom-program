@@ -16,6 +16,7 @@ pub mod calendar;
 pub mod checked;
 pub mod constants;
 pub mod events;
+pub mod instalments;
 pub mod instructions;
 pub mod ledger;
 pub mod migration;

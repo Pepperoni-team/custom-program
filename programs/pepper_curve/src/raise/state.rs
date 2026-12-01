@@ -4,8 +4,9 @@
 use anchor_lang::prelude::*;
 
 use crate::raise::accrual;
-use crate::raise::checked::add;
+use crate::raise::checked::{add, sub};
 use crate::errors::FanexError;
+use crate::raise::instalments;
 use crate::raise::pool_math::Pool;
 
 /// Singleton config (PDA: [RAISE_CONFIG_SEED]).
@@ -109,7 +110,8 @@ pub struct Raise {
     pub pool_usdc: u64,
     /// Quota units the pool holds (its own `Position`, owned by this PDA).
     pub pool_units: u64,
-    /// The virtual quota reserve that sets the starting price; never changes.
+    /// The virtual quota reserve that sets the starting price. Fixed at finalize or at a migration, for the raise's
+    /// whole life (amended spec §3.1): a migrated raise's open sale never grows it (D27, `pool_aside`).
     pub virtual_units: u64,
 
     pub finalized_at: i64,
@@ -141,7 +143,23 @@ pub struct Raise {
     /// anyone sending it, once that account is the creator's again, and `close_raise_accounts` waits for it
     /// (the internal audit of 2026-11-20, F01). Taken from `reserved` (82 until N+4).
     pub creator_unpaid: u64,
-    pub reserved: [u8; 74],
+    /// The end of a migrated raise's open sale (the spec 2026-11-29, D17 to D19): until then, and while quotas are
+    /// left, `buy_open_quotas` sells them at `FIRST_TIER_PRICE`. Zero on every launched raise and on a migration with
+    /// nothing left to sell, so it never sells after its close. Taken from `reserved` (74 until N+5).
+    pub sale_end: i64,
+    /// The 10 of 110 a migrated raise's open sale paid into the pool's vault, kept beside the curve (the spec
+    /// 2026-11-29's D27; Rick, 2026-11-30, «Fuori dalla curva»): never in `pool_usdc` nor `virtual_units`, so no
+    /// purchase moves the pool's price, as the amended spec §3.1 has the vault above the counter shared at close and
+    /// never priced. Both floors count it with `pool_usdc` (`pool_math::Beside`), a floored sale takes from it in
+    /// proportion, and `close_raise` shares it with the vault. Zero on every launched raise. Taken from `reserved`.
+    pub pool_aside: u64,
+    /// The creator's 90 of 110 of each purchase in a migrated raise's open sale, kept in the escrow and paid by the
+    /// month (N+6; the spec 2026-11-30, D30, Rick: «A rate»): each `settle_month` takes `creator_held /
+    /// months_to_release()` of it, to the creator for the part of the month it paid and to `pool_aside` for the rest; a
+    /// sale of open-sale units moves their part to `pool_aside` (`Position::forfeit_sold`); `close_raise` shares what is
+    /// left with the fans. Zero on every launched raise. Taken from `reserved` (58 until N+6).
+    pub creator_held: u64,
+    pub reserved: [u8; 50],
 }
 
 impl Raise {
@@ -188,6 +206,19 @@ impl Raise {
         }
         Ok(())
     }
+
+    /// Whether a migrated raise's open sale sells at `now`: active, before its end, quotas left. Once it is over it
+    /// never opens again, since nothing lowers `sold_units` and the clock only moves on (the spec 2026-11-29, D21).
+    pub fn sale_open(&self, now: i64) -> bool {
+        self.state == RaiseState::Active && now < self.sale_end && self.sold_units < self.max_units
+    }
+
+    /// The months `creator_held` is still to be released over (N+6, D30): one for each month not yet settled, to the
+    /// term's last, since `settle_month` settles every month once and in order. A position's held part is recorded
+    /// with it (`Position::held_months`): the months left are the index of the instalments (`instalments`).
+    pub fn months_to_release(&self) -> u32 {
+        self.term_end_month.saturating_sub(self.last_finalized_month)
+    }
 }
 
 /// A holding in a raise (PDA: [POSITION_SEED, raise, owner]). The pool's
@@ -212,7 +243,17 @@ pub struct Position {
     /// 2026-11-04): a sale sells them first, at the curve's price alone, and only the rest, bought in
     /// the raise, at the seller's floor (`pool_math::sell_position`). Taken from `reserved`, 32 then.
     pub from_pool: u64,
-    pub reserved: [u8; 24],
+    /// Units of `units` bought in a migrated raise's open sale (`buy_open_quotas`) and not sold since. They sell to the
+    /// pool like any (the spec 2026-11-30, D29: one quota), after those bought from the pool and before the list's,
+    /// and a sale of them forfeits their part of `held` to the pool's aside (`forfeit_sold`). `locked` in N+5, whose
+    /// lock D29 lifted, its bytes kept. Taken from `reserved` (24 until N+5).
+    pub sale_units: u64,
+    /// The creator's part of what `sale_units` cost, still held in the escrow, as it was when `held_months` months were
+    /// left to release (`instalments::held_now` brings it to the present). Taken from `reserved` (16 until N+6).
+    pub held: u64,
+    /// `Raise::months_to_release` when `held` was last recorded.
+    pub held_months: u32,
+    pub reserved: [u8; 4],
 }
 
 impl Position {
@@ -255,6 +296,29 @@ impl Position {
         Ok(())
     }
 
+    /// A purchase in the open sale (N+6, D30): `units` join `sale_units`, and the creator's part of their price, `held`,
+    /// joins the held part brought to the present, `months_left` the raise's `months_to_release` now.
+    pub fn hold(&mut self, months_left: u32, units: u64, held: u64) -> Result<()> {
+        let now = instalments::held_now(self.held, self.held_months, months_left)?;
+        self.held = add(now, held)?;
+        self.held_months = months_left;
+        self.sale_units = add(self.sale_units, units)?;
+        Ok(())
+    }
+
+    /// A sale of `units` to the pool (N+6, D30): the open-sale units among them, after those bought from the pool
+    /// (`from_pool` as it was before the sale), leave `sale_units` and forfeit their part of the held money. Returns
+    /// those units and that part, which the caller moves from the escrow into the pool's aside.
+    pub fn forfeit_sold(&mut self, months_left: u32, units: u64) -> Result<(u64, u64)> {
+        let sold = instalments::open_sale_units_sold(units, self.from_pool, self.sale_units);
+        let now = instalments::held_now(self.held, self.held_months, months_left)?;
+        let lost = instalments::forfeit(now, sold, self.sale_units)?;
+        self.held = sub(now, lost)?;
+        self.held_months = months_left;
+        self.sale_units = sub(self.sale_units, sold)?;
+        Ok((sold, lost))
+    }
+
     /// Settles and hands over everything pending: the caller moves that much USDC.
     pub fn take_pending(&mut self, acc: u128) -> Result<u64> {
         self.settle(acc)?;
@@ -283,9 +347,14 @@ pub struct Month {
     pub due_ts: i64,
     pub finalized: bool,
     pub bump: u8,
+    /// What the creator's payments into this month refilled the guarantee with (`fund_month` refills it first before
+    /// the month's due date): counted with `paid` when its instalment is released (N+6; the ninth internal round's
+    /// AN6-F01, Rick, 2026-12-01, «Conta tutto ciò che paga»), so a due paid on time while the guarantee is owed
+    /// releases what the same due paid on the due date does. Taken from `reserved` (32 until N+6).
+    pub refilled: u64,
     /// Room to grow without a layout break (internal audit of 2026-10-29): added before any `Month`
     /// existed on a cluster (devnet held none on that day, mainnet no program), so no account breaks.
-    pub reserved: [u8; 32],
+    pub reserved: [u8; 24],
 }
 
 /// An admin hand-over in progress (PDA: [PENDING_ADMIN_SEED]; the internal audit of 2026-10-29):
@@ -345,8 +414,8 @@ mod tests {
     /// A change here is a layout break for every account already on chain:
     /// take the bytes from `reserved` instead. Counted by hand, field by field
     /// (Pubkey 32, u128 16, u64/i64 8, u32 4, u16 2, u8/bool/enum 1, [T; n] n x T):
-    /// RaiseConfig 4x32 + 8 + 2 + 1 + 1 = 140, then `reserved` 128 (N+3); Raise 425 (297 before the rent fields, then 32 + 4 + 2 + 8 + 8 + 74); Position 177;
-    /// Month 119 (87, then `reserved` 32, 2026-10-29); PendingAdmin 32 + 32 + 1 = 65.
+    /// RaiseConfig 4x32 + 8 + 2 + 1 + 1 = 140, then `reserved` 128 (N+3); Raise 425 (297 before the rent fields, then 32 + 4 + 2 + 8 + 8 + 8 + 8 + 8 + 50); Position 177 (… 8 `from_pool`, 8 `sale_units`, 8 `held`, 4 `held_months`, 4 `reserved`);
+    /// Month 119 (87, then `reserved` 32, 2026-10-29, of which `refilled` 8 since N+6); PendingAdmin 32 + 32 + 1 = 65.
     #[test]
     fn layouts_are_pinned() {
         assert_eq!(RaiseConfig::INIT_SPACE, 268);
@@ -380,7 +449,8 @@ mod tests {
         assert_eq!(RaiseMigration::full_map(64), u64::MAX);
     }
 
-    /// `reserved` was appended after `bump`: every field before it keeps its offset (87 bytes, then 32).
+    /// `reserved` was appended after `bump`: every field before it keeps its offset (87 bytes, then 32); `refilled`
+    /// (N+6) takes its first 8, so a `Month` written before reads it as zero.
     #[test]
     fn the_months_reserved_bytes_follow_its_87() {
         let month = Month {
@@ -395,13 +465,17 @@ mod tests {
             due_ts: 1_798_502_400,
             finalized: false,
             bump: 254,
-            reserved: [0; 32],
+            refilled: 0x0102_0304_0506_0708,
+            reserved: [0; 24],
         };
         let mut bytes = Vec::new();
         month.serialize(&mut bytes).unwrap();
         assert_eq!(bytes.len(), 119);
         assert_eq!(bytes[86], 254, "the bump is still the 87th byte");
-        assert_eq!(&bytes[87..], &[0u8; 32]);
+        assert_eq!(u64::from_le_bytes(bytes[87..95].try_into().unwrap()), 0x0102_0304_0506_0708);
+        assert_eq!(&bytes[95..], &[0u8; 24]);
+        let old: Month = AnchorDeserialize::try_from_slice(&[0u8; 119]).unwrap();
+        assert_eq!(old.refilled, 0);
     }
 
     #[test]
@@ -428,12 +502,138 @@ mod tests {
         AnchorDeserialize::try_from_slice(&[0u8; Raise::INIT_SPACE]).unwrap()
     }
 
-    /// The three rent fields, the write-off bitmap and `creator_unpaid` (N+4) took their bytes from
-    /// `reserved` (128 until 2026-10-21), so the size above and every account already on chain stayed as
-    /// they were.
+    /// The three rent fields, the write-off bitmap, `creator_unpaid` (N+4), `sale_end` and `pool_aside` (N+5) and
+    /// `creator_held` (N+6) took their bytes from `reserved` (128 until 2026-10-21), so the size above and every account
+    /// already on chain stayed as they were.
     #[test]
     fn the_rent_fields_took_their_bytes_from_reserved() {
-        assert_eq!(32 + 4 + 2 + 8 + 8 + zero_raise().reserved.len(), 128);
+        assert_eq!(32 + 4 + 2 + 8 + 8 + 8 + 8 + 8 + zero_raise().reserved.len(), 128);
+    }
+
+    /// `creator_held` sits where the first 8 of N+5's 58 reserved bytes were, at 367 of the data: a `Raise` written
+    /// before N+6 reads zero there, so a launched raise holds nothing for its creator.
+    #[test]
+    fn creator_held_reads_the_first_eight_of_n5_s_reserved_bytes() {
+        let mut raise = zero_raise();
+        raise.pool_aside = u64::MAX;
+        raise.creator_held = 0x0102_0304_0506_0708;
+        let mut bytes = Vec::new();
+        raise.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 425);
+        assert_eq!(&bytes[359..367], &[0xff; 8], "pool_aside ends at 367");
+        assert_eq!(u64::from_le_bytes(bytes[367..375].try_into().unwrap()), 0x0102_0304_0506_0708);
+        assert_eq!(&bytes[375..], &[0u8; 50]);
+        assert_eq!(zero_raise().creator_held, 0);
+    }
+
+    /// One month left to release for each month not yet settled, to the term's last; none after it.
+    #[test]
+    fn the_months_to_release_are_the_months_not_yet_settled() {
+        let mut raise = zero_raise();
+        raise.term_end_month = 24_335;
+        raise.last_finalized_month = 24_311; // the month before a 24-month term's first
+        assert_eq!(raise.months_to_release(), 24);
+        raise.last_finalized_month = 24_334;
+        assert_eq!(raise.months_to_release(), 1);
+        raise.last_finalized_month = 24_335;
+        assert_eq!(raise.months_to_release(), 0);
+        assert_eq!(zero_raise().months_to_release(), 0, "a raise still raising");
+    }
+
+    /// `pool_aside` sits where the first 8 of `sale_end`'s 66 reserved bytes were, at 359 of the data: a `Raise`
+    /// written before it reads zero there, so a launched raise's floors count nothing beside its curve.
+    #[test]
+    fn pool_aside_reads_the_first_eight_of_the_reserved_bytes_after_sale_end() {
+        let mut raise = zero_raise();
+        raise.sale_end = -1;
+        raise.pool_aside = 0x0102_0304_0506_0708;
+        let mut bytes = Vec::new();
+        raise.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 425);
+        assert_eq!(&bytes[351..359], &[0xff; 8], "sale_end ends at 359");
+        assert_eq!(u64::from_le_bytes(bytes[359..367].try_into().unwrap()), 0x0102_0304_0506_0708);
+        assert_eq!(&bytes[367..], &[0u8; 58]);
+        assert_eq!(zero_raise().pool_aside, 0);
+    }
+
+    /// `sale_end` sits where the first 8 of N+4's 74 reserved bytes were, at 351 of the data: a `Raise` written
+    /// before N+5 reads zero there, so no launched or earlier raise ever sells after its close.
+    #[test]
+    fn sale_end_reads_the_first_eight_of_n4_s_reserved_bytes() {
+        let mut raise = zero_raise();
+        raise.creator_unpaid = u64::MAX;
+        raise.sale_end = 0x0102_0304_0506_0708;
+        let mut bytes = Vec::new();
+        raise.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 425);
+        assert_eq!(&bytes[343..351], &[0xff; 8], "creator_unpaid ends at 351");
+        assert_eq!(i64::from_le_bytes(bytes[351..359].try_into().unwrap()), 0x0102_0304_0506_0708);
+        assert_eq!(&bytes[359..], &[0u8; 66]);
+        assert_eq!(zero_raise().sale_end, 0);
+    }
+
+    /// `sale_units` keeps N+5's `locked` bytes, after `from_pool`; `held` and `held_months` follow it in the 16 bytes
+    /// reserved until N+6: a position written before reads zeros there, nothing bought in an open sale, nothing held.
+    #[test]
+    fn sale_units_and_the_held_part_read_the_positions_old_reserved_bytes() {
+        let position = Position {
+            from_pool: u64::MAX,
+            sale_units: 0x0102_0304_0506_0708,
+            held: 0x1112_1314_1516_1718,
+            held_months: 0x2122_2324,
+            ..Position::default()
+        };
+        let mut bytes = Vec::new();
+        position.serialize(&mut bytes).unwrap();
+        assert_eq!(bytes.len(), 177);
+        assert_eq!(&bytes[145..153], &[0xff; 8], "from_pool, after the bump at 144, ends at 153");
+        assert_eq!(u64::from_le_bytes(bytes[153..161].try_into().unwrap()), 0x0102_0304_0506_0708);
+        assert_eq!(u64::from_le_bytes(bytes[161..169].try_into().unwrap()), 0x1112_1314_1516_1718);
+        assert_eq!(u32::from_le_bytes(bytes[169..173].try_into().unwrap()), 0x2122_2324);
+        assert_eq!(&bytes[173..], &[0u8; 4]);
+        let old: Position = AnchorDeserialize::try_from_slice(&[0u8; 177]).unwrap();
+        assert_eq!((old.sale_units, old.held, old.held_months), (0, 0, 0));
+    }
+
+    /// The sale sells while active, before its end, with quotas left; a launched raise (`sale_end` zero) never.
+    #[test]
+    fn the_sale_is_open_only_while_active_before_its_end_with_quotas_left() {
+        let mut raise = zero_raise();
+        raise.state = RaiseState::Active;
+        raise.max_units = 10;
+        raise.sold_units = 4;
+        assert!(!raise.sale_open(0), "a launched raise's sale_end is zero");
+        raise.sale_end = 100;
+        assert!(raise.sale_open(99));
+        assert!(!raise.sale_open(100), "over at its end");
+        raise.sold_units = 10;
+        assert!(!raise.sale_open(50), "over once sold out");
+        raise.sold_units = 4;
+        raise.state = RaiseState::Closed;
+        assert!(!raise.sale_open(50));
+    }
+
+    /// D30: two purchases ten months apart are each released over their own months, and a sale forfeits the part of
+    /// the units it sells as they stand, the units bought from the pool sold first.
+    #[test]
+    fn a_position_holds_each_purchase_over_its_own_months_and_a_sale_forfeits_its_part() {
+        const Q: u64 = 1_000_000;
+        let mut p = Position { units: 4 * Q, from_pool: Q, ..Position::default() };
+        p.hold(20, 2 * Q, 1_800_000).unwrap(); // 2 quotas with 20 months left: 0.9 each held
+        assert_eq!((p.sale_units, p.held, p.held_months), (2 * Q, 1_800_000, 20));
+        // Ten months later half of it is left, and 1 more quota joins with its whole part.
+        p.hold(10, Q, 900_000).unwrap();
+        assert_eq!((p.sale_units, p.held, p.held_months), (3 * Q, 1_800_000, 10));
+        // Five months later 1.2 is left; selling 2 units takes the pool's 1 first, then 1 of the 3 open-sale units.
+        assert_eq!(p.forfeit_sold(5, 2 * Q).unwrap(), (Q, 300_000));
+        assert_eq!((p.sale_units, p.held, p.held_months), (2 * Q, 600_000, 5));
+        // Everything that is left of the open sale's units goes with them.
+        p.from_pool = 0;
+        assert_eq!(p.forfeit_sold(5, 2 * Q).unwrap(), (2 * Q, 600_000));
+        assert_eq!((p.sale_units, p.held), (0, 0));
+        // A launched raise's position forfeits nothing.
+        let mut launched = Position { units: 3 * Q, ..Position::default() };
+        assert_eq!(launched.forfeit_sold(7, 3 * Q).unwrap(), (0, 0));
     }
 
     /// `creator_unpaid` sits where the first 8 of the old 82 reserved bytes were: at 343 of the data,

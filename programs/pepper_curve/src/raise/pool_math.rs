@@ -5,6 +5,11 @@
 //! program runs are held to the fans' share of the pool, the purchase from above
 //! (`buy_pro_rata`) and the sale from below (`sell_pro_rata`, N+3): there a sale may pay more
 //! than the constant product, so the product may fall, never a remaining fan's share.
+//!
+//! A migrated raise's open sale pays its 10 of 110 into the pool's vault beside the curve (`Raise.pool_aside`, the
+//! spec 2026-11-29's D27): the curve never sees it, so no purchase moves the pool's price, as the amended spec §3.1
+//! has the vault above the counter shared at close and never priced. The floors count it, since the close shares it
+//! (`Beside`).
 
 use anchor_lang::prelude::*;
 
@@ -18,7 +23,7 @@ pub struct Pool {
     pub usdc: u64,
     /// `Raise.pool_units`: quota units the pool holds.
     pub units: u64,
-    /// `Raise.virtual_units`: fixed at finalize.
+    /// `Raise.virtual_units`: set at finalize or at a migration, fixed for the raise's whole life (amended spec §3.1).
     pub virtual_units: u64,
 }
 
@@ -28,7 +33,11 @@ pub struct Sale {
     pub fee: u64,
     /// What the seller receives: `gross - fee`.
     pub net: u64,
+    /// The curve once the sale is paid: its USDC falls by `net - from_aside`.
     pub after: Pool,
+    /// What the floored leg took from `Beside::aside`, in proportion to it, when the seller's share paid it (D27);
+    /// zero when the curve paid.
+    pub from_aside: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +53,34 @@ pub struct Purchase {
 /// rounded up so the start is never above it.
 pub fn virtual_units_for(pool_usdc: u64, sold_units: u64, fan_paid: u64) -> Result<u64> {
     mul_div_ceil(pool_usdc, sold_units, fan_paid)
+}
+
+/// What a migrated raise's open sale has still to bring the pool: the quotas left to sell and the USDC their 10 of 110
+/// will set aside. Both floors count them while the sale is open (`Beside`); none otherwise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pending {
+    pub usdc: u64,
+    pub units: u64,
+}
+
+impl Pending {
+    pub const NONE: Pending = Pending { usdc: 0, units: 0 };
+}
+
+/// What the floors count beside the curve's own USDC (the spec 2026-11-29's D27; Rick, 2026-11-30, «Fuori dalla
+/// curva»): `aside`, the 10 of 110 a migrated raise's open sale has paid into the pool's vault (`Raise.pool_aside`),
+/// which the close shares over the fans' units like the curve's USDC, and `pending`, what the sale has still to bring
+/// while it sells. The curve never sees either: when each purchase's 10 of 110 entered it, its predictable moves paid
+/// whoever traded around them (the eighth internal round's AN5-F01, AN5-F05, AN5-F06). A launched raise has
+/// `Beside::NONE`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Beside {
+    pub aside: u64,
+    pub pending: Pending,
+}
+
+impl Beside {
+    pub const NONE: Beside = Beside { aside: 0, pending: Pending::NONE };
 }
 
 /// The pool's fee on a trade's gross amount, rounded up; it stays in the pool.
@@ -65,7 +102,7 @@ pub fn sell(pool: Pool, units: u64, fee_bps: u16) -> Result<Sale> {
     let net = sub(gross, fee)?;
     require!(net > 0, FanexError::RaiseZeroAmount);
     let after = Pool { usdc: sub(pool.usdc, net)?, units: add(pool.units, units)?, virtual_units: pool.virtual_units };
-    Ok(Sale { gross, fee, net, after })
+    Ok(Sale { gross, fee, net, after, from_aside: 0 })
 }
 
 /// A purchase of `units` from the pool, at most what it holds: the gross
@@ -95,13 +132,46 @@ pub fn buy(pool: Pool, units: u64, fee_bps: u16) -> Result<Purchase> {
 /// the fans hold less than the pool's units and virtual units together (about 55% of the quotas),
 /// where every capture lives. Bought at the curve, a unit pays at least its share, so what a purchase
 /// still gains from the credits that land while it is held is the timing capture accepted on
-/// 2026-10-05, priced by the curve.
+/// 2026-10-05, priced by the curve. A launched raise's: `buy_pro_rata_beside` with nothing beside.
 pub fn buy_pro_rata(pool: Pool, units: u64, fee_bps: u16, fan_units: u64) -> Result<Purchase> {
+    buy_pro_rata_beside(pool, units, fee_bps, fan_units, Beside::NONE)
+}
+
+/// What `buy_from_pool` charges (D27): `buy_pro_rata`, its floor the units' share of all the close would share, the
+/// curve's USDC and `beside.aside`, and while the open sale sells, the higher of that and their share once the sale
+/// is full. Each purchase adds a quota and 10 of 110 of its price, so a pool holding less than that a quota climbs
+/// toward it: bought under the full sale's share, a unit held to the close would take part of the purchases' 10 of 110
+/// from the fans who stay. The mirror of the sale's lower of the two (`sell_position_beside`).
+///
+/// D28 (the eighth internal round's AN5-F07; Rick, 2026-11-30, «Minimo sul prezzo attuale», his «Niente acquisti al
+/// floor» of 2026-11-05 made exact): the pool's price now, before the purchase moves it, must reach that floor too,
+/// whatever the order's size (`spot_reaches`). Held to the order's average alone, a large enough order passed on its
+/// own slippage, and its excess sold straight back at the curve it had just lifted (units bought from the pool sell
+/// first, at the curve alone) left the wallet holding the rest under the share the close pays it: up to USD 6.44 a
+/// raise on the six tokens' figures, taken from those who stay. With the curve's marginal price at the share, every
+/// part of an order costs at least its share, whatever is sold back. The average's check stays, for the rounding.
+pub fn buy_pro_rata_beside(pool: Pool, units: u64, fee_bps: u16, fan_units: u64, beside: Beside) -> Result<Purchase> {
     let purchase = buy(pool, units, fee_bps)?;
     require!(fan_units > 0, FanexError::PoolHoldsEveryQuota);
-    let floor = mul_div_ceil(pool.usdc, units, fan_units)?;
+    let held = add(pool.usdc, beside.aside)?;
+    let today = mul_div_ceil(held, units, fan_units)?;
+    let floor = if beside.pending.units == 0 {
+        require!(spot_reaches(pool, held, fan_units)?, FanexError::PoolPriceUnderShare);
+        today
+    } else {
+        let (held_full, fans_full) = (add(held, beside.pending.usdc)?, add(fan_units, beside.pending.units)?);
+        require!(spot_reaches(pool, held, fan_units)? && spot_reaches(pool, held_full, fans_full)?, FanexError::PoolPriceUnderShare);
+        today.max(mul_div_ceil(held_full, units, fans_full)?)
+    };
     require!(purchase.gross >= floor, FanexError::PoolPriceUnderShare);
     Ok(purchase)
+}
+
+/// Whether the pool's price now, `usdc / (units + virtual_units)`, is at least `held / fans` a unit, exactly (both
+/// products fit a u128, since each factor fits a u64). D28's marginal floor.
+fn spot_reaches(pool: Pool, held: u64, fans: u64) -> Result<bool> {
+    let depth = add(pool.units, pool.virtual_units)?;
+    Ok(pool.usdc as u128 * fans as u128 >= held as u128 * depth as u128)
 }
 
 /// What `sell_to_pool` pays (N+3, Rick 2026-11-04, option B): `sell`, but never a gross under the
@@ -125,6 +195,20 @@ pub fn sell_pro_rata(pool: Pool, units: u64, fee_bps: u16, fan_units: u64) -> Re
 /// price, late in a raise far under the share, that trip loses. Each leg's fee rounds up on its own
 /// gross; together they pay at least one base unit (`RaiseZeroAmount` otherwise).
 pub fn sell_position(pool: Pool, units: u64, from_pool: u64, fee_bps: u16, fan_units: u64) -> Result<Sale> {
+    sell_position_beside(pool, units, from_pool, fee_bps, fan_units, Beside::NONE)
+}
+
+/// What `sell_to_pool` pays a position of a migrated raise (D27): `sell_position`, the floor the seller's share of all
+/// the close would share, the curve's USDC and `beside.aside`, and while the open sale sells, the lower of that and its
+/// share once the sale is full (the eighth internal round's AN5-F05; Rick, 2026-11-30, «Verso $1 + quota a piena»).
+/// Each purchase adds a quota but only 10 of 110 of its price, so today's share overstates what the close will pay: on
+/// CICCO1's figures 0.52 a quota against 0.14 at a full sale. Paid today's, a list holder selling early left the
+/// dilution to those who stay, and bought its quotas back for less once the purchases had diluted the pool. The lower of
+/// the two, so a pool already drained under the sale's 10 of 110 a quota is never asked to pay a share it does not hold.
+/// Where the share pays, the floored leg's net comes from the curve's USDC and the aside in proportion to them
+/// (`Sale::from_aside`, rounded down), so each fan unit left keeps its share of both; where the curve pays, from the
+/// curve alone. `Beside::NONE`: `sell_position` as it was.
+pub fn sell_position_beside(pool: Pool, units: u64, from_pool: u64, fee_bps: u16, fan_units: u64, beside: Beside) -> Result<Sale> {
     require!(units > 0, FanexError::RaiseZeroAmount);
     require!(units <= fan_units, FanexError::InsufficientUnits);
     let at_curve = units.min(from_pool);
@@ -138,20 +222,35 @@ pub fn sell_position(pool: Pool, units: u64, from_pool: u64, fee_bps: u16, fan_u
     let fee_curve = fee_of(gross_curve, fee_bps)?;
     let usdc = sub(pool.usdc, sub(gross_curve, fee_curve)?)?;
     let pool_units = add(pool.units, at_curve)?;
-    // 2. The rest at the curve or the seller's share of what the first leg left, whichever pays more.
-    let gross_floor = if floored == 0 {
-        0
+    // 2. The rest at the curve or the seller's share of all the close shares once the first leg is paid, whichever
+    //    pays more.
+    let held = add(usdc, beside.aside)?;
+    let (gross_floor, share_pays) = if floored == 0 {
+        (0, false)
     } else {
         let curve = mul_div(usdc, floored, add(add(pool_units, pool.virtual_units)?, floored)?)?;
-        curve.max(mul_div(usdc, floored, sub(fan_units, at_curve)?)?)
+        let fans_left = sub(fan_units, at_curve)?;
+        let today = mul_div(held, floored, fans_left)?;
+        let share = if beside.pending.units == 0 {
+            today
+        } else {
+            today.min(mul_div(add(held, beside.pending.usdc)?, floored, add(fans_left, beside.pending.units)?)?)
+        };
+        if share > curve {
+            (share, true)
+        } else {
+            (curve, false)
+        }
     };
     let fee_floor = fee_of(gross_floor, fee_bps)?;
+    // A share that pays is above a curve at zero or more, so `held` is not zero.
+    let from_aside = if share_pays { mul_div(sub(gross_floor, fee_floor)?, beside.aside, held)? } else { 0 };
     let gross = add(gross_curve, gross_floor)?;
     let fee = add(fee_curve, fee_floor)?;
     let net = sub(gross, fee)?;
     require!(net > 0, FanexError::RaiseZeroAmount);
-    let after = Pool { usdc: sub(pool.usdc, net)?, units: add(pool.units, units)?, virtual_units: pool.virtual_units };
-    Ok(Sale { gross, fee, net, after })
+    let after = Pool { usdc: sub(pool.usdc, sub(net, from_aside)?)?, units: add(pool.units, units)?, virtual_units: pool.virtual_units };
+    Ok(Sale { gross, fee, net, after, from_aside })
 }
 
 #[cfg(test)]
@@ -201,6 +300,148 @@ mod tests {
         // 3,000,000,000 x 1,000,000 / 2,752,272,728 = 1,090,008.26: 1.090008 a
         // quota, the average paid (1.0900083) at the same precision.
         assert_eq!(spot_price(spec_pool()).unwrap(), 1_090_008);
+    }
+
+    // ── What a migrated raise's open sale sets aside (the spec 2026-11-29's D27) ──
+
+    /// About CICCO1 once its list holder of 300 quotas sold them to the pool at the sale's start and 364 quotas sold in
+    /// the open sale: the curve where the holder's sale left it, 33.09 set aside, 496.62 quotas with the fans, 2,850.58
+    /// left to sell bringing 259.14.
+    fn cicco1_after_a_sale_and_364() -> (Pool, u64, Beside) {
+        let pool = Pool { usdc: 97_300_000, units: 300 * Q, virtual_units: 224_305_455 };
+        let pending = Pending { usdc: 259_143_636, units: 2_850_580_000 };
+        (pool, 496_620_000, Beside { aside: 33_090_909, pending })
+    }
+
+    /// The floors count the aside, the curve never does: a purchase the curve prices above the fans' share of its own
+    /// USDC is refused once the aside joins that share, a floored sale is paid its share of both, taking from each in
+    /// proportion, and with nothing beside both trades are N+3's.
+    #[test]
+    fn the_floors_count_what_the_sale_set_aside_and_the_curve_never_sees_it() {
+        let pool = Pool { usdc: 10_000_000, units: 10 * Q, virtual_units: 10 * Q };
+        let fans = 20 * Q;
+        let aside = Beside { aside: 2_000_000, pending: Pending::NONE };
+        // The curve sells a quota for 0.526; the fans' share is 0.50 a quota of its USDC, 0.60 of it and the 2.00 aside.
+        assert_eq!(buy_pro_rata_beside(pool, Q, FEE, fans, Beside::NONE).unwrap(), buy(pool, Q, FEE).unwrap());
+        assert_eq!(buy_pro_rata_beside(pool, Q, FEE, fans, aside).unwrap_err(), error!(FanexError::PoolPriceUnderShare));
+        // Ten quotas sold: the curve would pay 3.33, the share of both 6.00; of its 5.94 net, 0.99 comes from the aside
+        // (2 of 12) and 4.95 from the curve's USDC.
+        let sale = sell_position_beside(pool, 10 * Q, 0, FEE, fans, aside).unwrap();
+        assert_eq!((sale.gross, sale.fee, sale.net), (6_000_000, 60_000, 5_940_000));
+        assert_eq!((sale.from_aside, sale.after.usdc, sale.after.units), (990_000, 5_050_000, 20 * Q));
+        assert_eq!(
+            sell_position_beside(pool, 10 * Q, 0, FEE, fans, Beside::NONE).unwrap(),
+            sell_position(pool, 10 * Q, 0, FEE, fans).unwrap()
+        );
+        // Where the curve pays more than the share, it pays from the curve alone.
+        let rich = Pool { usdc: 10_000_000, units: 0, virtual_units: 5 * Q };
+        assert_eq!(sell_position_beside(rich, Q, 0, FEE, 100 * Q, aside).unwrap(), sell(rich, Q, FEE).unwrap());
+    }
+
+    /// During a migrated raise's open sale a seller's floor is the lower of its share today and its share once the sale
+    /// is full (`pending`: the quotas left and their 10 of 110), so a list holder's early sale takes no more than staying
+    /// to a full sale pays (the eighth internal round's AN5-F05), and never more than the pool and the aside hold.
+    #[test]
+    fn an_open_sales_pending_dilution_lowers_the_floor_never_past_the_pool() {
+        // CICCO1 at its migration: 224.31 over 432.62 quotas, 3,214.58 left to sell setting 292.235 aside.
+        let pool = Pool { usdc: 224_305_455, units: 0, virtual_units: 224_305_455 };
+        let fans = 432_620_000;
+        let open = Beside { aside: 0, pending: Pending { usdc: 292_234_545, units: 3_214_580_000 } };
+        // 400 quotas: the curve pays 143.72; today's share is 207.39 and the full sale's 56.65, so in the sale the
+        // curve pays, above the floor, where today's share would have.
+        let now = sell_position(pool, 400 * Q, 0, FEE, fans).unwrap();
+        let in_sale = sell_position_beside(pool, 400 * Q, 0, FEE, fans, open).unwrap();
+        assert_eq!(now.gross, mul_div(224_305_455, 400 * Q, fans).unwrap(), "today's share floors it");
+        assert_eq!(in_sale, sell(pool, 400 * Q, FEE).unwrap(), "in the sale, the curve above the full sale's share");
+        assert!(in_sale.gross < now.gross);
+        // A pool already drained under the sale's 10 of 110 a quota: the full sale's share would pay more than it holds,
+        // so the floor stays today's.
+        let drained = Pool { usdc: 1_000_000, units: 4_000 * Q, virtual_units: 10_000 * Q };
+        let small = sell_position_beside(drained, 100 * Q, 0, FEE, 400 * Q, open).unwrap();
+        assert!(small.gross <= mul_div(1_000_000, 100 * Q, 400 * Q).unwrap().max(sell(drained, 100 * Q, FEE).unwrap().gross));
+        assert!(small.net < drained.usdc);
+    }
+
+    /// While the open sale sells, a purchase pays at least its share once the sale is full where that is above today's:
+    /// a pool holding less than 10 of 110 a quota climbs toward it with each purchase, so a unit bought under it and held
+    /// to the close would take part of the purchases' 10 of 110 from the fans who stay (D27). The pool's price now must
+    /// reach both (D28).
+    #[test]
+    fn while_the_sale_sells_a_purchase_pays_at_least_its_share_at_a_full_sale() {
+        // 10.00 for 300 quotas and 50 virtual, the fans holding 400: the price is 0.0286 a quota, today's share 0.025,
+        // the full sale's 0.084. Sold with nothing pending; refused while the sale's full share is above the price.
+        let pool = Pool { usdc: 10_000_000, units: 300 * Q, virtual_units: 50 * Q };
+        let open = Beside { aside: 0, pending: Pending { usdc: 292_234_545, units: 3_214_580_000 } };
+        assert_eq!(buy_pro_rata(pool, 100 * Q, FEE, 400 * Q).unwrap(), buy(pool, 100 * Q, FEE).unwrap());
+        assert_eq!(buy_pro_rata_beside(pool, 100 * Q, FEE, 400 * Q, open).unwrap_err(), error!(FanexError::PoolPriceUnderShare));
+        assert_eq!(buy_pro_rata_beside(pool, 10 * Q, FEE, 400 * Q, open).unwrap_err(), error!(FanexError::PoolPriceUnderShare));
+    }
+
+    /// D28 (the eighth internal round's AN5-F07; Rick, 2026-11-30, «Minimo sul prezzo attuale»): the pool sells only while
+    /// its price now reaches the share, whatever the order's size. About CICCO1 after a holder's 300 quotas and 364 sold:
+    /// the price is 0.186 a quota, the share 0.262; 300 quotas average 0.434, which the average's check alone let
+    /// through, and whose excess sold straight back kept the rest under the share. Refused at every size; once the price
+    /// is at the share, sold at every size.
+    #[test]
+    fn the_pool_sells_only_while_its_price_now_reaches_the_share_whatever_the_size() {
+        let (pool, fans, beside) = cicco1_after_a_sale_and_364();
+        assert!(buy(pool, 300 * Q, FEE).unwrap().gross as u128 * fans as u128 > (pool.usdc + beside.aside) as u128 * (300 * Q) as u128);
+        for units in [Q, 10 * Q, 100 * Q, 300 * Q] {
+            assert_eq!(buy_pro_rata_beside(pool, units, FEE, fans, beside).unwrap_err(), error!(FanexError::PoolPriceUnderShare), "{units}");
+        }
+        // A pool whose price is over the share (300.00 of curve over 100 quotas and the same virtual ones): every size
+        // it holds is sold, at the curve.
+        let at_share = Pool { usdc: 300_000_000, units: 100 * Q, ..pool };
+        for units in [Q, 10 * Q, 100 * Q] {
+            assert_eq!(buy_pro_rata_beside(at_share, units, FEE, fans, beside).unwrap(), buy(at_share, units, FEE).unwrap(), "{units}");
+        }
+        // A launched raise's pool, nothing beside: the same rule.
+        let launched = Pool { usdc: 1_000_000, units: 100 * Q, virtual_units: 100 * Q };
+        assert_eq!(buy_pro_rata(launched, 50 * Q, FEE, 100 * Q).unwrap_err(), error!(FanexError::PoolPriceUnderShare));
+        assert!(buy_pro_rata(launched, 50 * Q, FEE, 300 * Q).is_ok());
+    }
+
+    /// A floored sale takes its share of the curve's USDC and of the aside in proportion: nothing leaves but what the
+    /// seller receives, each fan unit left keeps its share of both together and of the aside alone, and the units bought
+    /// straight back cost at least what the sale paid, on every shape of `cases` with an aside from none to five times
+    /// the curve's USDC.
+    #[test]
+    fn a_floored_sale_draws_the_curve_and_the_aside_in_proportion() {
+        let mut drew = 0;
+        for fee in [0u16, 100] {
+            for (pool, sell_units, _) in cases() {
+                for aside in [0u64, pool.usdc / 3, pool.usdc, 5 * pool.usdc] {
+                    for fans in [sell_units, 2 * sell_units, 10 * sell_units + 7] {
+                        let beside = Beside { aside, pending: Pending::NONE };
+                        let Ok(sale) = sell_position_beside(pool, sell_units, 0, fee, fans, beside) else { continue };
+                        assert!(sale.from_aside <= aside && sale.from_aside <= sale.net, "{pool:?} {sell_units} {fans} {aside}");
+                        let aside_after = aside - sale.from_aside;
+                        let held_before = pool.usdc as u128 + aside as u128;
+                        let held_after = sale.after.usdc as u128 + aside_after as u128;
+                        assert_eq!(held_before - held_after, sale.net as u128);
+                        let left = fans - sell_units;
+                        if sale.from_aside > 0 {
+                            drew += 1;
+                            assert!(held_after * fans as u128 >= held_before * left as u128, "{pool:?} {sell_units} {fans} {aside}");
+                            assert!(aside_after as u128 * fans as u128 >= aside as u128 * left as u128, "{pool:?} {sell_units} {fans} {aside}");
+                        }
+                        if left > 0 {
+                            let back = Beside { aside: aside_after, pending: Pending::NONE };
+                            match buy_pro_rata_beside(sale.after, sell_units, fee, left, back) {
+                                Ok(b) => assert!(b.cost >= sale.net, "round trip {pool:?} {sell_units} {fans} {aside}"),
+                                Err(e) => assert!(
+                                    e == error!(FanexError::RaiseMathOverflow)
+                                        || e == error!(FanexError::PoolPriceUnderShare)
+                                        || e == error!(FanexError::RaiseZeroAmount),
+                                    "{e:?}"
+                                ),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(drew > 1_000, "only {drew} floored sales drew from the aside");
     }
 
     #[test]
@@ -416,18 +657,22 @@ mod tests {
                 for fans in [1u64, Q, pool.units / 3 + 1, pool.units + 1, 4 * pool.units + 1] {
                     let p = match buy_pro_rata(pool, buy_units, fee, fans) {
                         Ok(p) => p,
-                        // Refused only where the share prices it above the curve, or the cost overflows.
+                        // Refused only where the share prices it above the curve, at its average or at the pool's
+                        // price now (D28), or the cost overflows.
                         Err(e) => {
                             let amm = buy(pool, buy_units, fee);
                             let share = (pool.usdc as u128 * buy_units as u128).div_ceil(fans as u128);
+                            let spot_under = (pool.usdc as u128 * fans as u128) < pool.usdc as u128 * (pool.units + pool.virtual_units) as u128;
                             assert!(
                                 e == error!(FanexError::RaiseMathOverflow)
-                                    || (e == error!(FanexError::PoolPriceUnderShare) && (amm.unwrap().gross as u128) < share),
+                                    || (e == error!(FanexError::PoolPriceUnderShare) && ((amm.unwrap().gross as u128) < share || spot_under)),
                                 "{pool:?} {buy_units} {fans}: {e:?}"
                             );
                             continue;
                         }
                     };
+                    // Sold only while the pool's price now reaches the fans' share (D28).
+                    assert!(fans >= pool.units + pool.virtual_units, "{pool:?} {buy_units} {fans}");
                     // Always the curve's own price.
                     assert_eq!(p, buy(pool, buy_units, fee).unwrap());
                     let (usdc, units, fans, paid) = (p.after.usdc as u128, buy_units as u128, fans as u128, p.cost as u128);

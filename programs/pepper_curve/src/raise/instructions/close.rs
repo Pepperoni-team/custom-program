@@ -2,7 +2,8 @@
 //! last month declared and due, or 90 days after that due date whatever was
 //! declared) and the guarantee has been spent on any arrears; no cap ends it
 //! earlier. The pool's quotas are cancelled; its USDC (the counter plus
-//! whatever the vault holds above it) and the payouts vault's rounding
+//! whatever the vault holds above it, a migrated raise's open-sale aside
+//! included, D27) and the payouts vault's rounding
 //! remainder are shared among the quotas fans still hold, or go to the creator
 //! when the pool holds every quota; the guarantee left goes to the creator.
 //! Arrears stay payable after close while quotas remain; with no quotas, explicit
@@ -13,6 +14,12 @@
 //! the creator's USDC account: what goes to the creator is paid into it when it
 //! can take a payment, and otherwise moved into the escrow and added to
 //! `Raise.creator_unpaid`, for `pay_creator_unpaid`.
+//!
+//! Since N+6 (the spec 2026-11-30, D30) a migrated raise whose open sale holds
+//! the creator's instalments closes only once every declared month is settled
+//! (`MonthsUnsettled`), each settlement deciding whose its instalment is; what is
+//! still held then, the instalments of months never declared, is shared with the
+//! pool's USDC, or paid to the creator when no fan holds a quota.
 
 use anchor_lang::prelude::*;
 use anchor_spl::token::{Mint, Token, TokenAccount};
@@ -21,8 +28,9 @@ use crate::raise::accrual::{acc_increment, rounding_remainder};
 use crate::raise::checked::{add, sub};
 use crate::raise::constants::*;
 use crate::errors::FanexError;
-use crate::raise::events::{Claimed, CreatorPaymentDeferred, RaiseClosed};
+use crate::raise::events::{Claimed, CreatorPaymentDeferred, InstalmentReleased, RaiseClosed};
 use crate::raise::instructions::finalize::creator_destination;
+use crate::raise::instructions::months::CLOSE_MONTH;
 use crate::raise::instructions::pool::sweep_pool;
 use crate::raise::ledger::{closable, has_open_months, pool_destination, PoolDestination};
 use crate::raise::state::*;
@@ -84,6 +92,12 @@ pub fn close_raise(ctx: Context<CloseRaise>) -> Result<()> {
             closable(raise.last_declared_month, raise.term_end_month, now, open, raise.guarantee_usdc),
             FanexError::NotClosable
         );
+        // Each settlement decides whose its instalment is (N+6, D30): every declared month is due by now, so anyone
+        // settles the ones left first.
+        require!(
+            raise.creator_held == 0 || raise.last_finalized_month == raise.last_declared_month,
+            FanexError::MonthsUnsettled
+        );
     }
 
     let token_program = ctx.accounts.token_program.to_account_info();
@@ -129,20 +143,28 @@ pub fn close_raise(ctx: Context<CloseRaise>) -> Result<()> {
     ctx.accounts.pool_position.set_units(acc, 0)?;
     let fan_units = sub(all_units, pool_units)?;
 
-    // 4. The pool's USDC and the remainder go to the fans' quotas, or to the
-    //    creator when the pool holds every quota (Review Focus 5).
-    let shared = add(pool_cash, remainder)?;
+    // 4. The pool's USDC, the remainder and what the open sale still holds for
+    //    the creator (N+6: months never declared) go to the fans' quotas, or to
+    //    the creator when the pool holds every quota (Review Focus 5).
+    let held = ctx.accounts.raise.creator_held;
+    let shared = add(add(pool_cash, remainder)?, held)?;
     let raise_seeds = RaiseSeeds::of(&ctx.accounts.raise);
     let seeds = raise_seeds.seeds();
     let signer: &[&[&[u8]]] = &[&seeds];
+    let escrow = ctx.accounts.escrow.to_account_info();
     let (distributed, to_creator) = match pool_destination(fan_units) {
         PoolDestination::Holders => {
             usdc_transfer(&token_program, &mint, &pool_vault, &payouts_vault, &authority, pool_cash, signer)?;
+            usdc_transfer(&token_program, &mint, &escrow, &payouts_vault, &authority, held, signer)?;
             (shared, 0)
         }
         PoolDestination::Creator => {
             usdc_transfer(&token_program, &mint, &pool_vault, &creator_usdc, &authority, pool_cash, signer)?;
             usdc_transfer(&token_program, &mint, &payouts_vault, &creator_usdc, &authority, remainder, signer)?;
+            // Into the creator's account, or left where it is: `creator_usdc` is the escrow when that cannot take it.
+            if creator_payable {
+                usdc_transfer(&token_program, &mint, &escrow, &creator_usdc, &authority, held, signer)?;
+            }
             (0, shared)
         }
     };
@@ -173,11 +195,25 @@ pub fn close_raise(ctx: Context<CloseRaise>) -> Result<()> {
     raise.guarantee_usdc = 0;
     raise.pool_units = 0;
     raise.pool_usdc = 0;
+    raise.pool_aside = 0;
+    raise.creator_held = 0;
     raise.state = RaiseState::Closed;
     raise.closed_at = now;
     raise.creator_unpaid = add(raise.creator_unpaid, deferred)?;
 
     emit!(RaiseClosed { raise: raise_key, distributed, to_creator, guarantee_returned: guarantee_left });
+    if held > 0 {
+        let (to_creator, to_fans) = if distributed > 0 { (0, held) } else { (held, 0) };
+        emit!(InstalmentReleased {
+            raise: raise_key,
+            month: CLOSE_MONTH,
+            instalment: held,
+            to_creator,
+            to_fans,
+            deferred: if creator_payable { 0 } else { to_creator },
+            creator_held: 0,
+        });
+    }
     if deferred > 0 {
         emit!(CreatorPaymentDeferred { raise: raise_key, amount: deferred, creator_unpaid: raise.creator_unpaid });
     }

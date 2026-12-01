@@ -853,6 +853,194 @@
       ]
     },
     {
+      "name": "buy_open_quotas",
+      "docs": [
+        "A purchase in a migrated raise's open sale (the spec 2026-11-29): quotas at USD 1 until the token's objective or",
+        "its end, split at once as a close splits, locked out of the pool until the sale is over."
+      ],
+      "discriminator": [
+        225,
+        147,
+        79,
+        152,
+        51,
+        233,
+        251,
+        230
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "buyer",
+          "signer": true
+        },
+        {
+          "name": "attester",
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  97,
+                  105,
+                  115,
+                  101,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "usdc_mint"
+        },
+        {
+          "name": "raise",
+          "writable": true
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              },
+              {
+                "kind": "account",
+                "path": "buyer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyer_usdc",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "guarantee_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  117,
+                  97,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fee_usdc",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "max_cost",
+          "type": "u64"
+        },
+        {
+          "name": "min_units",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "buy_quotas",
       "discriminator": [
         246,
@@ -5992,6 +6180,14 @@
           }
         },
         {
+          "name": "creator_usdc",
+          "docs": [
+            "D22's payment lands there when it can take one, or stays in the escrow as `creator_unpaid`, so nothing the",
+            "creator or a freeze does to it can stop the migration."
+          ],
+          "writable": true
+        },
+        {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
@@ -7339,6 +7535,33 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "escrow",
+          "docs": [
+            "Where a migrated raise's open sale holds the creator's instalments (N+6, D30): a sale of open-sale units moves",
+            "their part out of it into the pool's vault. Appended, so every account before it keeps its place."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -8222,6 +8445,64 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "escrow",
+          "docs": [
+            "Where the open sale holds the creator's instalments."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_vault",
+          "docs": [
+            "Where the part of an instalment the creator did not pay goes, beside the curve (`pool_aside`)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "raise"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator_usdc",
+          "docs": [
+            "whenever an instalment pays the creator; paid only when it can take a payment, the creator's part kept in the",
+            "escrow as `creator_unpaid` otherwise, so nothing the creator or a freeze does to it can stop a settlement."
+          ],
+          "writable": true
         }
       ],
       "args": []
@@ -9739,6 +10020,32 @@
       ]
     },
     {
+      "name": "InstalmentReleased",
+      "discriminator": [
+        213,
+        91,
+        166,
+        7,
+        178,
+        83,
+        162,
+        22
+      ]
+    },
+    {
+      "name": "InstalmentsForfeited",
+      "discriminator": [
+        229,
+        94,
+        156,
+        202,
+        90,
+        14,
+        64,
+        66
+      ]
+    },
+    {
       "name": "MigratedPositionClaimed",
       "discriminator": [
         220,
@@ -9814,6 +10121,19 @@
         247,
         27,
         44
+      ]
+    },
+    {
+      "name": "OpenQuotasBought",
+      "discriminator": [
+        18,
+        29,
+        61,
+        72,
+        122,
+        101,
+        10,
+        180
       ]
     },
     {
@@ -10533,6 +10853,21 @@
       "code": 7047,
       "name": "MigrationAlreadyClaimed",
       "msg": "This entry of the migration's list is already claimed"
+    },
+    {
+      "code": 7048,
+      "name": "SaleClosed",
+      "msg": "The raise's sale is not open: past its end, sold out, or a raise with none"
+    },
+    {
+      "code": 7049,
+      "name": "UnitsLocked",
+      "msg": "Quotas bought in the raise's open sale reach the pool only once the sale is over"
+    },
+    {
+      "code": 7050,
+      "name": "MonthsUnsettled",
+      "msg": "Settle every declared month before closing a raise that still holds the creator's instalments"
     }
   ],
   "types": [
@@ -11211,6 +11546,25 @@
           {
             "name": "allocations",
             "type": "u16"
+          },
+          {
+            "name": "max_units",
+            "docs": [
+              "The quotas at a full raise and the end of its open sale (N+5): `units_total` and zero when nothing is sold after."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "sale_end",
+            "type": "i64"
+          },
+          {
+            "name": "to_creator",
+            "docs": [
+              "The creator's part of the curve's buys after its creator raise closed, paid out of the cash (the spec",
+              "2026-11-29, D22); kept in the escrow as `creator_unpaid` when its account could not take it."
+            ],
+            "type": "u64"
           }
         ]
       }
@@ -11893,6 +12247,86 @@
       }
     },
     {
+      "name": "InstalmentReleased",
+      "docs": [
+        "`settle_month` took `instalment` out of `Raise.creator_held` for `month` (N+6; the spec 2026-11-30, D30): `to_creator`",
+        "for the part of the month the creator paid, of which `deferred` stayed in the escrow as `creator_unpaid` because",
+        "its account could not take it, and `to_fans` into the pool's vault beside the curve (`pool_aside`). At the close",
+        "(`month` `CLOSE_MONTH`) what was still held: to the fans' quotas, or to the creator when no fan holds one.",
+        "`creator_held` is what is left."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "raise",
+            "type": "pubkey"
+          },
+          {
+            "name": "month",
+            "type": "u32"
+          },
+          {
+            "name": "instalment",
+            "type": "u64"
+          },
+          {
+            "name": "to_creator",
+            "type": "u64"
+          },
+          {
+            "name": "to_fans",
+            "type": "u64"
+          },
+          {
+            "name": "deferred",
+            "type": "u64"
+          },
+          {
+            "name": "creator_held",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "InstalmentsForfeited",
+      "docs": [
+        "`sell_to_pool` sold `sale_units` units `seller` had bought in the open sale, and their part of the creator's held",
+        "money, `amount`, moved from the escrow into the pool's vault beside the curve (N+6, D30). `creator_held` and",
+        "`pool_aside` are the raise's after it."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "raise",
+            "type": "pubkey"
+          },
+          {
+            "name": "seller",
+            "type": "pubkey"
+          },
+          {
+            "name": "sale_units",
+            "type": "u64"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "creator_held",
+            "type": "u64"
+          },
+          {
+            "name": "pool_aside",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "LaunchGuardConfig",
       "docs": [
         "Who may launch a curve without the launch cap (PDA: [LAUNCH_GUARD_SEED],",
@@ -11982,6 +12416,32 @@
                 32
               ]
             }
+          },
+          {
+            "name": "max_units",
+            "docs": [
+              "The quotas of a full raise, `ceil(units_total × share_bps / the curve's share today)`, so each list quota keeps",
+              "the yield it had on the curve (the spec 2026-11-29, D18: a share of 9,400, the 94% a curve pays at its",
+              "objective); the program refuses any other (the eighth internal round). At least `units_total`; equal, at",
+              "today's share, sells nothing after."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "sale_end",
+            "docs": [
+              "The end of the open sale (D19): zero when `max_units == units_total`, otherwise the first second of the month",
+              "after `term_end_month`, the token's end, and no other (the eighth internal round)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "to_creator",
+            "docs": [
+              "What the creator's split would have paid on the curve's buys after its creator raise closed, its own excluded",
+              "(D22), paid out of the cash before the guarantee and the pool."
+            ],
+            "type": "u64"
           }
         ]
       }
@@ -12075,6 +12535,16 @@
             "type": "u8"
           },
           {
+            "name": "refilled",
+            "docs": [
+              "What the creator's payments into this month refilled the guarantee with (`fund_month` refills it first before",
+              "the month's due date): counted with `paid` when its instalment is released (N+6; the ninth internal round's",
+              "AN6-F01, Rick, 2026-12-01, «Conta tutto ciò che paga»), so a due paid on time while the guarantee is owed",
+              "releases what the same due paid on the due date does. Taken from `reserved` (32 until N+6)."
+            ],
+            "type": "u64"
+          },
+          {
             "name": "reserved",
             "docs": [
               "Room to grow without a layout break (internal audit of 2026-10-29): added before any `Month`",
@@ -12083,7 +12553,7 @@
             "type": {
               "array": [
                 "u8",
-                32
+                24
               ]
             }
           }
@@ -12232,6 +12702,54 @@
       }
     },
     {
+      "name": "OpenQuotasBought",
+      "docs": [
+        "`buy_open_quotas`: a purchase in a migrated raise's open sale, split as a close splits what fans paid, the creator's",
+        "part held in the escrow for its instalments (N+6, D30)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "raise",
+            "type": "pubkey"
+          },
+          {
+            "name": "buyer",
+            "type": "pubkey"
+          },
+          {
+            "name": "units",
+            "type": "u64"
+          },
+          {
+            "name": "cost",
+            "type": "u64"
+          },
+          {
+            "name": "held",
+            "docs": [
+              "The creator's 90 of 110, added to `Raise.creator_held` and the buyer's `Position.held` (`to_creator` and a",
+              "`deferred` part in N+5, which paid it at once)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "to_fanex",
+            "type": "u64"
+          },
+          {
+            "name": "to_guarantee",
+            "type": "u64"
+          },
+          {
+            "name": "to_pool",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "PendingAdmin",
       "docs": [
         "An admin hand-over in progress (PDA: [PENDING_ADMIN_SEED]; the internal audit of 2026-10-29):",
@@ -12348,11 +12866,36 @@
             "type": "u64"
           },
           {
+            "name": "sale_units",
+            "docs": [
+              "Units of `units` bought in a migrated raise's open sale (`buy_open_quotas`) and not sold since. They sell to the",
+              "pool like any (the spec 2026-11-30, D29: one quota), after those bought from the pool and before the list's,",
+              "and a sale of them forfeits their part of `held` to the pool's aside (`forfeit_sold`). `locked` in N+5, whose",
+              "lock D29 lifted, its bytes kept. Taken from `reserved` (24 until N+5)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "held",
+            "docs": [
+              "The creator's part of what `sale_units` cost, still held in the escrow, as it was when `held_months` months were",
+              "left to release (`instalments::held_now` brings it to the present). Taken from `reserved` (16 until N+6)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "held_months",
+            "docs": [
+              "`Raise::months_to_release` when `held` was last recorded."
+            ],
+            "type": "u32"
+          },
+          {
             "name": "reserved",
             "type": {
               "array": [
                 "u8",
-                24
+                4
               ]
             }
           }
@@ -12556,7 +13099,8 @@
           {
             "name": "virtual_units",
             "docs": [
-              "The virtual quota reserve that sets the starting price; never changes."
+              "The virtual quota reserve that sets the starting price. Fixed at finalize or at a migration, for the raise's",
+              "whole life (amended spec §3.1): a migrated raise's open sale never grows it (D27, `pool_aside`)."
             ],
             "type": "u64"
           },
@@ -12631,11 +13175,42 @@
             "type": "u64"
           },
           {
+            "name": "sale_end",
+            "docs": [
+              "The end of a migrated raise's open sale (the spec 2026-11-29, D17 to D19): until then, and while quotas are",
+              "left, `buy_open_quotas` sells them at `FIRST_TIER_PRICE`. Zero on every launched raise and on a migration with",
+              "nothing left to sell, so it never sells after its close. Taken from `reserved` (74 until N+5)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "pool_aside",
+            "docs": [
+              "The 10 of 110 a migrated raise's open sale paid into the pool's vault, kept beside the curve (the spec",
+              "2026-11-29's D27; Rick, 2026-11-30, «Fuori dalla curva»): never in `pool_usdc` nor `virtual_units`, so no",
+              "purchase moves the pool's price, as the amended spec §3.1 has the vault above the counter shared at close and",
+              "never priced. Both floors count it with `pool_usdc` (`pool_math::Beside`), a floored sale takes from it in",
+              "proportion, and `close_raise` shares it with the vault. Zero on every launched raise. Taken from `reserved`."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "creator_held",
+            "docs": [
+              "The creator's 90 of 110 of each purchase in a migrated raise's open sale, kept in the escrow and paid by the",
+              "month (N+6; the spec 2026-11-30, D30, Rick: «A rate»): each `settle_month` takes `creator_held /",
+              "months_to_release()` of it, to the creator for the part of the month it paid and to `pool_aside` for the rest; a",
+              "sale of open-sale units moves their part to `pool_aside` (`Position::forfeit_sold`); `close_raise` shares what is",
+              "left with the fans. Zero on every launched raise. Taken from `reserved` (58 until N+6)."
+            ],
+            "type": "u64"
+          },
+          {
             "name": "reserved",
             "type": {
               "array": [
                 "u8",
-                74
+                50
               ]
             }
           }

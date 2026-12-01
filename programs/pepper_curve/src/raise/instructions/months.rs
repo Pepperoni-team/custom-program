@@ -8,6 +8,10 @@
 //! lower a declared due and the admin correct it either way (`redeclare_month`,
 //! the internal audit of 2026-10-29), and a late payment refills the guarantee
 //! after the arrears.
+//!
+//! On a migrated raise whose open sale sold, each settlement also releases an instalment of what the sale held for
+//! the creator (N+6; the spec 2026-11-30, D30, Rick: «A rate»): `creator_held / months_to_release()`, to the creator
+//! for the part of the month it had paid, into the pool's aside for the rest (`instalments`).
 
 use anchor_lang::prelude::*;
 use anchor_spl::token::{Mint, Token, TokenAccount};
@@ -17,7 +21,11 @@ use crate::raise::calendar::due_ts;
 use crate::raise::checked::{add, sub};
 use crate::raise::constants::*;
 use crate::errors::FanexError;
-use crate::raise::events::{GuaranteeReplenished, MonthDeclared, MonthFunded, MonthSettled, MonthWrittenOff};
+use crate::raise::events::{
+    CreatorPaymentDeferred, GuaranteeReplenished, InstalmentReleased, MonthDeclared, MonthFunded, MonthSettled, MonthWrittenOff,
+};
+use crate::raise::instalments;
+use crate::raise::instructions::finalize::creator_destination;
 use crate::raise::ledger::{
     check_declaration, check_redeclaration, check_settlement_order, has_open_months, is_overdue, next_streak,
     oldest_open_after_redeclaration, open_amount, refills_after_arrears,
@@ -28,6 +36,9 @@ use crate::raise::transfer::{usdc_transfer, RaiseSeeds};
 
 /// `MonthFunded.month` of a payment not tied to a declared month.
 pub const DIRECT_MONTH: u32 = u32::MAX;
+
+/// `InstalmentReleased.month` of what `close_raise` shared of the creator's held instalments (N+6).
+pub const CLOSE_MONTH: u32 = u32::MAX;
 
 /// Raises the accumulator by what reaches the fans.
 pub fn credit_fans(raise: &mut Raise, plan: &Payment) -> Result<()> {
@@ -251,6 +262,9 @@ pub fn fund_month(ctx: Context<FundMonth>, amount: u64) -> Result<()> {
     usdc_transfer(&token_program, &mint, &from, &ctx.accounts.payouts_vault.to_account_info(), &creator, plan.credit, &[])?;
 
     rebuild_guarantee(&mut ctx.accounts.raise, raise_key, to_guarantee)?;
+    // What refilled the guarantee counts toward the month's instalment, as a payment into the month would (N+6, the
+    // ninth internal round's AN6-F01).
+    ctx.accounts.month_account.refilled = add(ctx.accounts.month_account.refilled, to_guarantee)?;
     if plan.gross == 0 {
         // Only the guarantee was refilled: the month stays as open as it was.
         return Ok(());
@@ -375,11 +389,29 @@ pub struct SettleMonth<'info> {
     pub fee_usdc: Box<Account<'info, TokenAccount>>,
 
     pub token_program: Program<'info, Token>,
+
+    // N+6 (the spec 2026-11-30, D30): the creator's instalment of a migrated raise's open sale. Appended, so every
+    // account before them keeps its place.
+    /// Where the open sale holds the creator's instalments.
+    #[account(mut, seeds = [ESCROW_SEED, raise.key().as_ref()], bump = raise.escrow_bump)]
+    pub escrow: Box<Account<'info, TokenAccount>>,
+
+    /// Where the part of an instalment the creator did not pay goes, beside the curve (`pool_aside`).
+    #[account(mut, seeds = [POOL_SEED, raise.key().as_ref()], bump = raise.pool_bump)]
+    pub pool_vault: Box<Account<'info, TokenAccount>>,
+
+    /// CHECK: read by hand, its address bound by `creator_destination` to the creator's associated USDC account
+    /// whenever an instalment pays the creator; paid only when it can take a payment, the creator's part kept in the
+    /// escrow as `creator_unpaid` otherwise, so nothing the creator or a freeze does to it can stop a settlement.
+    #[account(mut)]
+    pub creator_usdc: UncheckedAccount<'info>,
 }
 
 /// Permissionless, from the due date. Covers the oldest open month from the
 /// guarantee (as much as `Raise.guarantee_usdc` says it holds, never the vault
-/// balance: ruling P3) and records whether the creator paid it on time.
+/// balance: ruling P3) and records whether the creator paid it on time. Then
+/// releases the month's instalment of what a migrated raise's open sale holds for
+/// the creator (N+6, D30), before the month counts as settled.
 pub fn settle_month(ctx: Context<SettleMonth>) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let raise_key = ctx.accounts.raise.key();
@@ -418,6 +450,8 @@ pub fn settle_month(ctx: Context<SettleMonth>) -> Result<()> {
         }
     }
 
+    release_instalment(ctx.accounts, raise_key, month)?;
+
     let m = &mut ctx.accounts.month_account;
     let still_open = open_amount(m.due, m.paid, m.covered)?;
     let on_time = m.paid_on_time >= m.due;
@@ -431,6 +465,63 @@ pub fn settle_month(ctx: Context<SettleMonth>) -> Result<()> {
     raise.last_finalized_month = month;
 
     emit!(MonthSettled { raise: raise_key, month, covered, on_time });
+    Ok(())
+}
+
+/// The month's instalment of `Raise.creator_held` (N+6; the spec 2026-11-30, D30): `1/L` of it, `L` the months left to
+/// release with this one (`Raise::months_to_release`, before the month counts as settled), to the creator for the
+/// part of the due it paid by now, its payments' refill of the guarantee counted (`Month.refilled`, AN6-F01), the whole
+/// of it when the month owed nothing, and nothing while an older month is still open (U01; `instalments::creator_share`),
+/// into the pool's vault beside the curve for the rest: what the guarantee covered, or nobody paid, is the fans'. A
+/// payment after the settlement pays the arrears as before, and brings no instalment back. Nothing on a raise that
+/// holds nothing, every launched raise's.
+fn release_instalment<'info>(accounts: &mut SettleMonth<'info>, raise_key: Pubkey, month: u32) -> Result<()> {
+    let (instalment, to_creator) = {
+        let raise = &accounts.raise;
+        let m = &accounts.month_account;
+        let instalment = instalments::instalment(raise.creator_held, raise.months_to_release());
+        // The pointer has not moved yet: an older month still open is arrears.
+        let arrears = raise.oldest_open_month < month;
+        (instalment, instalments::creator_share(instalment, m.due, add(m.paid, m.refilled)?, arrears)?)
+    };
+    if instalment == 0 {
+        return Ok(());
+    }
+    let to_fans = sub(instalment, to_creator)?;
+    let raise_seeds = RaiseSeeds::of(&accounts.raise);
+    let seeds = raise_seeds.seeds();
+    let signer: &[&[&[u8]]] = &[&seeds];
+    let token_program = accounts.token_program.to_account_info();
+    let mint = accounts.usdc_mint.to_account_info();
+    let escrow = accounts.escrow.to_account_info();
+    let authority = accounts.raise.to_account_info();
+    let mut deferred = 0;
+    if to_creator > 0 {
+        let creator_usdc = accounts.creator_usdc.to_account_info();
+        if creator_destination(&creator_usdc, &accounts.raise.creator, &accounts.usdc_mint.key())? {
+            usdc_transfer(&token_program, &mint, &escrow, &creator_usdc, &authority, to_creator, signer)?;
+        } else {
+            deferred = to_creator;
+        }
+    }
+    usdc_transfer(&token_program, &mint, &escrow, &accounts.pool_vault.to_account_info(), &authority, to_fans, signer)?;
+
+    let raise = &mut accounts.raise;
+    raise.creator_held = sub(raise.creator_held, instalment)?;
+    raise.pool_aside = add(raise.pool_aside, to_fans)?;
+    raise.creator_unpaid = add(raise.creator_unpaid, deferred)?;
+    emit!(InstalmentReleased {
+        raise: raise_key,
+        month,
+        instalment,
+        to_creator,
+        to_fans,
+        deferred,
+        creator_held: raise.creator_held,
+    });
+    if deferred > 0 {
+        emit!(CreatorPaymentDeferred { raise: raise_key, amount: deferred, creator_unpaid: raise.creator_unpaid });
+    }
     Ok(())
 }
 
