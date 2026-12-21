@@ -13,12 +13,12 @@ publish = false
 # The raise lives in pepper_curve since N+3 (docs/solana/PEPPER-RAISE-PROGRAM.md).
 pepper_curve = { path = "../../programs/pepper_curve", features = ["no-entrypoint"] }
 anchor-lang = "0.31.1"
-litesvm = "0.6"
+litesvm = { package = "pepper-litesvm-compat", path = "../litesvm-compat" }
 solana-sdk = "2.2"
 spl-token = { version = "7", features = ["no-entrypoint"] }
 spl-associated-token-account = { version = "6", features = ["no-entrypoint"] }
 # Decodes the events `emit!` writes to the logs ("Program data: <base64>").
 base64 = "0.21"
-# LiteSVM's secp256r1 precompile links OpenSSL. Building it from source keeps
+# solana-sdk 2.2's secp256r1 precompile links OpenSSL (LiteSVM 0.6.1's did too, until 2026-12-21). Building it from source keeps
 # the suite free of system packages (libssl-dev, pkg-config) on any machine.
 openssl = { version = "0.10", features = ["vendored"] }

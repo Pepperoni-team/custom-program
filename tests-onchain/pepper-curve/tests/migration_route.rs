@@ -495,25 +495,27 @@ fn the_takers_usdc_account_must_exist() {
     }
 }
 
-/// On LiteSVM's own SPL Token 3.5.0 the routes land the same, at more compute units than on the
-/// p-token mainnet runs: why this suite loads p-token.
+/// LiteSVM's own token program, which every other suite runs on, is p-token since LiteSVM 0.14 (mainnet's
+/// features replace SPL Token with it): the routes land on it at the units of the p-token dumped from mainnet,
+/// so every suite's units are mainnet's token program's. Under LiteSVM 0.6.1 it was SPL Token 3.5.0, at more
+/// units (51 768 against 37 444 over Whirlpool), which is why this suite loads mainnet's own.
 #[test]
-fn p_token_is_what_the_compute_units_are_measured_on() {
+fn the_bundled_token_program_lands_the_routes_at_mainnets_units() {
     let env = route_env(TokenProgram::Bundled);
     for (route, venue) in env.cap.routes.iter().zip(&VENUES) {
         let mut svm = env.svm.clone();
         let landed = send_route(&mut svm, &env.executor, probe_instruction(&env.cap, &route.swap, 0, false))
             .unwrap_or_else(|e| panic!("{}: {e:?}", venue.label));
         assert_eq!(token_amount(&svm, &env.cap.destination), venue.quoted_out, "{}", venue.label);
-        assert_eq!(landed.jupiter_compute_units, venue.jupiter_units_spl_token, "{}", venue.label);
-        assert!(venue.jupiter_units_spl_token > venue.jupiter_units_p_token);
+        assert_eq!(landed.jupiter_compute_units, venue.jupiter_units_p_token, "{}", venue.label);
     }
 }
 
 /// What the CPI itself costs, the probe's part of the totals by CPI: its PDA's derivation (bump
 /// 253 under the probe's id, three tries of `create_program_address` at 1 500 compute units each)
-/// and the CPI, in which `invoke_signed`'s check that no account it passes is borrowed takes 3 082
-/// to 4 399 compute units at these 26 to 34 accounts, a search of the account infos for each meta.
+/// and the CPI, in which `invoke_signed`'s check that no account it passes is borrowed takes 2 310
+/// to 3 290 compute units at these 26 to 34 accounts (Agave 4.1; 3 082 to 4 399 under Agave 2.2), a
+/// search of the account infos for each meta.
 /// `invoke_signed_unchecked` skips it and lands the same route.
 #[test]
 fn invoke_signed_unchecked_lands_the_same_route_for_less() {

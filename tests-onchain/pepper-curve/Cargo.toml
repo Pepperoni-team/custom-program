@@ -19,7 +19,7 @@ anchor-lang = "0.31.1"
 # `spl_associated_token_account` re-exports also make, freeze and fund the test
 # USDC (tests/common/mod.rs), so the suite takes no SPL crate of its own.
 anchor-spl = { version = "0.31.1", features = ["metadata"] }
-litesvm = "0.6"
+litesvm = { package = "pepper-litesvm-compat", path = "../litesvm-compat" }
 solana-sdk = "2.2"
 # Decodes the events `emit!` writes to the logs ("Program data: <base64>"), as the
 # pepper-raise suite does.
@@ -28,13 +28,15 @@ base64 = "0.21"
 # the math crate's own types, which the USDC handlers move exactly.
 serde_json = "1"
 pepper_curve_math = { path = "../../programs/pepper_curve_math" }
-# LiteSVM's secp256r1 precompile links OpenSSL. Building it from source keeps
+# solana-sdk 2.2's secp256r1 precompile links OpenSSL (LiteSVM 0.6.1's did too, until 2026-12-21). Building it from source keeps
 # the suite free of system packages (libssl-dev, pkg-config) on any machine.
 openssl = { version = "0.10", features = ["vendored"] }
 # The migration's programs held to a deployment's checks (migration_programs.rs): the loader
-# environment LiteSVM 0.6.1 builds, from the same crates, with the stricter rules a deploy
-# applies, since LiteSVM's own loader compiles with `reject_broken_elfs` off and would load a
-# binary whose syscall it lacks. All three were in the lock already.
-solana-bpf-loader-program = "2.2"
-solana-program-runtime = "2.2"
-solana-compute-budget = "2.2"
+# environment LiteSVM 0.14 builds (Agave 4.1's `create_program_runtime_environment`), from the same
+# crates, with the stricter rules a deploy applies, since LiteSVM's own loader compiles with
+# `reject_broken_elfs` off and would load a binary whose syscall it lacks. All four come with
+# LiteSVM 0.14 (2026-12-21; Agave 2.2's three before, with LiteSVM 0.6.1).
+agave-feature-set = "4.1"
+solana-compute-budget = "4.1"
+solana-program-runtime = "4.1"
+solana-syscalls = "4.1"

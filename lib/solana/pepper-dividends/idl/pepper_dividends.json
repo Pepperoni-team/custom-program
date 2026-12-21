@@ -266,8 +266,8 @@
     {
       "name": "close_distributor",
       "docs": [
-        "A month closed by its funder or the closer: what is left back to the funder, the rents to",
-        "the rent payer, the record kept closed."
+        "A month closed by its funder or the closer: what the dividend payer fronted back to it first,",
+        "what is left to the funder, the rents to the rent payer, the record kept closed."
       ],
       "discriminator": [
         202,
@@ -435,6 +435,31 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "rent_payer_usdc_account",
+          "docs": [
+            "what the dividend payer fronted into a month its reserve funded short goes back first (the",
+            "internal audit of 2026-11-20, R1), as at a void. Read by the transfer alone, and only on such a",
+            "month. After every account the close took before, so each keeps its place."
+          ],
+          "writable": true
+        },
+        {
+          "name": "funder",
+          "docs": [
+            "reserve funded since the internal audit of 2026-11-20 (R5), that reserve, read by hand for",
+            "its owner of the day; on any other month never read."
+          ]
+        },
+        {
+          "name": "funding_owner_usdc_account",
+          "docs": [
+            "owner's own USDC ATA, where what is left goes once the reserve has changed hands; on any",
+            "other month `funder_usdc_account` again (`funding_owner_account`, `AccountMismatch` for any",
+            "other). Read by the transfer alone, and only when the reserve has changed hands."
+          ],
+          "writable": true
         }
       ],
       "args": []
@@ -443,7 +468,7 @@
       "name": "deposit_reserve",
       "docs": [
         "The curve's creator's USDC into the token's reserve, the dividend payer paying its rents at",
-        "the first deposit."
+        "the first deposit; a reserve another owner holds taken over, its balance back to that owner."
       ],
       "discriminator": [
         187,
@@ -496,7 +521,7 @@
         {
           "name": "curve",
           "docs": [
-            "read by hand (`curve_creator`): only the curve's creator deposits."
+            "read by hand (`curve_creator`): only the curve's creator of the day deposits."
           ]
         },
         {
@@ -613,6 +638,16 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "owner_usdc",
+          "docs": [
+            "takeover of a reserve holding USDC, the former owner's (`AccountMismatch` for any other",
+            "account), where its whole balance goes back. Read by that transfer alone; any other deposit",
+            "reads nothing there, and the app names the creator's own. Last, so every account before it",
+            "keeps its place."
+          ],
+          "writable": true
         }
       ],
       "args": [
@@ -2141,8 +2176,24 @@
           "name": "rent_payer_usdc_account",
           "docs": [
             "the dividend payer fronted into a month its reserve funded short goes back first",
-            "(`fronted_amount`, 2026-11-07). Read by the transfer alone, and only on such a month. Last, so",
-            "every account before it keeps its place."
+            "(`fronted_amount`, 2026-11-07). Read by the transfer alone, and only on such a month. After",
+            "every account the void took before, so each keeps its place."
+          ],
+          "writable": true
+        },
+        {
+          "name": "funder",
+          "docs": [
+            "reserve funded since the internal audit of 2026-11-20 (R5), that reserve, read by hand for",
+            "its owner of the day; on any other month never read."
+          ]
+        },
+        {
+          "name": "funding_owner_usdc_account",
+          "docs": [
+            "owner's own USDC ATA, where what is left goes once the reserve has changed hands; on any",
+            "other month `funder_usdc_account` again (`funding_owner_account`, `AccountMismatch` for any",
+            "other). Read by the transfer alone, and only when the reserve has changed hands."
           ],
           "writable": true
         }
@@ -2748,6 +2799,21 @@
       "code": 6035,
       "name": "UsdcConfigUnreadable",
       "msg": "pepper_curve's USDC config is not one this program reads"
+    },
+    {
+      "code": 6036,
+      "name": "MonthNotAccrued",
+      "msg": "The month's holders are not fixed yet"
+    },
+    {
+      "code": 6037,
+      "name": "MonthNoLongerDue",
+      "msg": "This month was past due when the reserve's withdrawal was requested"
+    },
+    {
+      "code": 6038,
+      "name": "MonthNotBegun",
+      "msg": "This month has not begun yet"
     }
   ],
   "types": [
@@ -2934,8 +3000,9 @@
             "name": "owner",
             "docs": [
               "Whose USDC it is: the curve's creator at the first deposit, recorded because",
-              "`pepper_curve` can change a curve's creator. A withdrawal pays it; an empty reserve",
-              "passes to the curve's creator of the day at a deposit."
+              "`pepper_curve` can change a curve's creator. A withdrawal pays it. Since the internal",
+              "audit of 2026-11-20 (R5) a deposit by the curve's creator of the day takes over a",
+              "reserve another owner holds, that owner's whole balance back to their own USDC account."
             ],
             "type": "pubkey"
           },
@@ -3366,9 +3433,9 @@
             "name": "fronted_amount",
             "docs": [
               "µUSDC the dividend payer put into a month its token's reserve funded short",
-              "(`fund_month_from_reserve`, the reserve's spec §4.2): the void sends it back to the",
-              "rent payer first, the close does not (the creator owes it). 0 on every other month.",
-              "Taken from the reserved bytes on 2026-11-07."
+              "(`fund_month_from_reserve`, the reserve's spec §4.2): the void and, since the internal",
+              "audit of 2026-11-20 (R1), the close send it back to the rent payer first, as far as the",
+              "vault holds it. 0 on every other month. Taken from the reserved bytes on 2026-11-07."
             ],
             "type": "u64"
           },
@@ -3381,6 +3448,17 @@
             "type": "u64"
           },
           {
+            "name": "reserve_owner",
+            "docs": [
+              "The reserve's owner when its reserve funded this month (the internal audit of",
+              "2026-11-20, R5): the close and the void send what is left to that owner, into the",
+              "reserve while it is still theirs, else into their own USDC account. All-zero on every",
+              "other month, and on a month the reserve funded before, which settles to its recorded",
+              "funder account. Taken from the reserved bytes then."
+            ],
+            "type": "pubkey"
+          },
+          {
             "name": "reserved",
             "docs": [
               "Room to grow without a layout break, before the bitmap, whose length varies."
@@ -3388,7 +3466,7 @@
             "type": {
               "array": [
                 "u8",
-                38
+                6
               ]
             }
           },
@@ -3406,8 +3484,9 @@
     {
       "name": "UsdcDistributorClosed",
       "docs": [
-        "A month closed: `returned` µUSDC, the vault's whole balance, went to `to`, the",
-        "funder's recorded USDC account."
+        "A month closed: `returned` µUSDC, the vault's balance after what the payer fronted",
+        "(`UsdcDistributorFrontedReturned`), went to `to`, the funder's recorded USDC account, or",
+        "the funding owner's own once its reserve changed hands."
       ],
       "type": {
         "kind": "struct",
@@ -3434,9 +3513,9 @@
     {
       "name": "UsdcDistributorFrontedReturned",
       "docs": [
-        "A void of a month its reserve funded short: `amount` µUSDC, what the payer fronted, back to",
-        "`to`, the rent payer's USDC account, before the rest goes to the reserve",
-        "(`UsdcDistributorVoided`)."
+        "A void or a close of a month its reserve funded short: `amount` µUSDC, what the payer",
+        "fronted, back to `to`, the rent payer's USDC account, before the rest goes to the funder",
+        "(`UsdcDistributorVoided`, `UsdcDistributorClosed`)."
       ],
       "type": {
         "kind": "struct",

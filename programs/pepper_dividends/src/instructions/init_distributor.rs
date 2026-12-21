@@ -15,8 +15,8 @@ use crate::events::UsdcDistributorFunded;
 use crate::state::{DividendsConfig, MonthRecord, UsdcDistributor};
 use crate::transfer::usdc_transfer;
 use crate::validation::{
-    check_expiry, check_funder, check_month_record, check_no_legacy_month, claim_registry_bytes, curve_creator,
-    is_pepper_funder, known_record_version, known_version, leaf_count_in_range, review_window_end,
+    check_expiry, check_funder, check_month_begun, check_month_record, check_no_legacy_month, claim_registry_bytes,
+    curve_creator, is_pepper_funder, known_record_version, known_version, leaf_count_in_range, review_window_end,
 };
 
 #[derive(Accounts)]
@@ -122,9 +122,12 @@ pub struct InitDistributor<'info> {
 /// total (`ZeroAmount`), 1 to 65,536 leaves (`InvalidLeafCount`), an expiry 364 to 400 days out
 /// (`ExpiryTooSoon`, `ExpiryTooFar`), the funder one of Fanex's two or the curve's creator
 /// (`NotAFunder`, `CurveUnreadable`), no month of `pepper_curve` at the legacy address before its
-/// expiry (`LegacyMonthLive`). Then the distributor and the record written, the month's claims
-/// held for its review window and both funding flags recorded, `total_amount` moved from the
-/// funder's USDC into the vault with `transfer_checked`, and `UsdcDistributorFunded` emitted.
+/// expiry (`LegacyMonthLive`), and since the internal audit of 2026-11-20 (R2) a month key of the
+/// calendar already begun (`InvalidMonth`, `MonthNotBegun`): a month in progress opens, as a creator's
+/// equity dividend pays the current month, and none yet to come does. Then the distributor and the
+/// record written, the month's claims held for its review window and both funding flags recorded,
+/// `total_amount` moved from the funder's USDC into the vault with `transfer_checked`, and
+/// `UsdcDistributorFunded` emitted.
 pub fn init_distributor(
     ctx: Context<InitDistributor>,
     month: i64,
@@ -147,6 +150,7 @@ pub fn init_distributor(
     })?;
     let legacy = &ctx.accounts.legacy_distributor;
     check_no_legacy_month(legacy.owner, &config.curve_program, &legacy.try_borrow_data()?, now)?;
+    check_month_begun(month, now)?;
     let funded_by_fanex = is_pepper_funder(&funder, &config.pepper_funder, &config.payer_funder);
 
     let mint = ctx.accounts.mint.key();
@@ -168,10 +172,12 @@ pub fn init_distributor(
     distributor.funded_by_fanex = funded_by_fanex;
     // The rent payer is the config's payer, held by its account's constraint.
     distributor.rents_by_payer = true;
-    // Nothing fronted, nothing owed: a month a funder pays whole (the reserve's twin writes these).
+    // Nothing fronted, nothing owed, no reserve's owner: a month a funder pays whole (the reserve's
+    // twin writes these).
     distributor.fronted_amount = 0;
     distributor.fee_unpaid = 0;
-    distributor.reserved = [0; 38];
+    distributor.reserve_owner = Pubkey::default();
+    distributor.reserved = [0; 6];
     distributor.claimed = vec![0; claim_registry_bytes(leaf_count)];
 
     let record = &mut ctx.accounts.month_record;

@@ -90,15 +90,21 @@ pub struct UsdcDistributor {
     /// `rehome_distributor` move the rent payer. Taken from the reserved bytes then.
     pub rents_by_payer: bool,
     /// µUSDC the dividend payer put into a month its token's reserve funded short
-    /// (`fund_month_from_reserve`, the reserve's spec §4.2): the void sends it back to the
-    /// rent payer first, the close does not (the creator owes it). 0 on every other month.
-    /// Taken from the reserved bytes on 2026-11-07.
+    /// (`fund_month_from_reserve`, the reserve's spec §4.2): the void and, since the internal
+    /// audit of 2026-11-20 (R1), the close send it back to the rent payer first, as far as the
+    /// vault holds it. 0 on every other month. Taken from the reserved bytes on 2026-11-07.
     pub fronted_amount: u64,
     /// The part of Pepper's 3% the reserve could not pay at that funding, a debt of the
     /// creator's; 0 on every other month. Taken from the reserved bytes on 2026-11-07.
     pub fee_unpaid: u64,
+    /// The reserve's owner when its reserve funded this month (the internal audit of
+    /// 2026-11-20, R5): the close and the void send what is left to that owner, into the
+    /// reserve while it is still theirs, else into their own USDC account. All-zero on every
+    /// other month, and on a month the reserve funded before, which settles to its recorded
+    /// funder account. Taken from the reserved bytes then.
+    pub reserve_owner: Pubkey,
     /// Room to grow without a layout break, before the bitmap, whose length varies.
-    pub reserved: [u8; 38],
+    pub reserved: [u8; 6],
     /// Bit `index % 8` of byte `index / 8`, least significant first, set once
     /// leaf `index` has claimed: exactly ⌈leaf_count / 8⌉ bytes.
     pub claimed: Vec<u8>,
@@ -106,7 +112,7 @@ pub struct UsdcDistributor {
 
 impl UsdcDistributor {
     /// The discriminator, every field before `claimed`, and the bitmap's 4-byte length.
-    pub const HEADER_SPACE: usize = 8 + 1 + 1 + 32 + 8 + 32 + 8 + 8 + 32 + 32 + 32 + 8 + 4 + 8 + 1 + 1 + 8 + 8 + 38 + 4;
+    pub const HEADER_SPACE: usize = 8 + 1 + 1 + 32 + 8 + 32 + 8 + 8 + 32 + 32 + 32 + 8 + 4 + 8 + 1 + 1 + 8 + 8 + 32 + 6 + 4;
 
     /// The account's size for `leaf_count` leaves, discriminator included. Clamped
     /// to `MAX_DISTRIBUTOR_LEAVES`, so an absurd count reaches the handler's
@@ -145,8 +151,9 @@ pub struct DividendReserve {
     pub bump: u8,
     pub mint: Pubkey,
     /// Whose USDC it is: the curve's creator at the first deposit, recorded because
-    /// `pepper_curve` can change a curve's creator. A withdrawal pays it; an empty reserve
-    /// passes to the curve's creator of the day at a deposit.
+    /// `pepper_curve` can change a curve's creator. A withdrawal pays it. Since the internal
+    /// audit of 2026-11-20 (R5) a deposit by the curve's creator of the day takes over a
+    /// reserve another owner holds, that owner's whole balance back to their own USDC account.
     pub owner: Pubkey,
     /// Unix seconds of the owner's pending withdrawal request, 0 when none.
     pub withdrawal_requested_at: i64,
@@ -248,7 +255,8 @@ mod tests {
             rents_by_payer: false,
             fronted_amount: 0x5555_5555_5555_5506,
             fee_unpaid: 0x6666_6666_6666_6607,
-            reserved: [0xCD; 38],
+            reserve_owner: key(25),
+            reserved: [0xCD; 6],
             claimed: vec![0xEE; claim_registry_bytes(leaf_count)],
         }
     }
@@ -282,14 +290,14 @@ mod tests {
     /// 8 + 3 x 32 + 8 + 4 + 8 + 2 x 1 + 2 x 8 + 38 + 4 = 274, the hold's 8 bytes taken
     /// from the 64 reserved ones (2026-10-26), the two funding flags' 2 bytes from the
     /// 56 left (2026-10-29), the reserve's two amounts' 16 bytes from the 54 left
-    /// (2026-11-07); MonthRecord 3 x 1 + 32 + 8 + 24 = 67; DividendReserve 2 x 1 + 2 x
-    /// 32 + 8 + 64 = 138.
+    /// (2026-11-07), the funding owner's 32 bytes from the 38 left (2026-11-20);
+    /// MonthRecord 3 x 1 + 32 + 8 + 24 = 67; DividendReserve 2 x 1 + 2 x 32 + 8 + 64 = 138.
     #[test]
     fn layouts_are_pinned() {
         assert_eq!(DividendsConfig::INIT_SPACE, 395);
         assert_eq!(3 + 8 + 8 * 32 + 128, 395);
         assert_eq!(UsdcDistributor::HEADER_SPACE, 274);
-        assert_eq!(8 + 2 + 32 + 8 + 32 + 2 * 8 + 3 * 32 + 8 + 4 + 8 + 2 + 2 * 8 + 38 + 4, 274);
+        assert_eq!(8 + 2 + 32 + 8 + 32 + 2 * 8 + 3 * 32 + 8 + 4 + 8 + 2 + 2 * 8 + 32 + 6 + 4, 274);
         assert_eq!(MonthRecord::INIT_SPACE, 67);
         assert_eq!(3 + 32 + 8 + 24, 67);
         assert_eq!(DividendReserve::INIT_SPACE, 138);
@@ -411,7 +419,8 @@ mod tests {
                 ("rents_by_payer", 215, vec![0]),
                 ("fronted_amount", 216, u(0x5555_5555_5555_5506)),
                 ("fee_unpaid", 224, u(0x6666_6666_6666_6607)),
-                ("reserved", 232, vec![0xCD; 38]),
+                ("reserve_owner", 232, k(25)),
+                ("reserved", 264, vec![0xCD; 6]),
                 // The bitmap: its u32 length, then one bit per leaf.
                 ("claimed's length", 270, 2u32.to_le_bytes().to_vec()),
                 ("claimed", 274, vec![0xEE; 2]),
@@ -472,7 +481,7 @@ mod tests {
         let distributor = UsdcDistributor::try_from_slice(&[0u8; UsdcDistributor::HEADER_SPACE - 8]).unwrap();
         assert_eq!(
             (distributor.leaf_count, distributor.claims_held_until, distributor.claimed.len(), distributor.reserved.len()),
-            (0, 0, 0, 38)
+            (0, 0, 0, 6)
         );
         // And, as every month funded before 2026-10-29 reads, with neither funding flag: a month
         // no re-home may touch.
@@ -480,6 +489,9 @@ mod tests {
         // Nor, as every month funded before 2026-11-07 reads, anything fronted or owed: the bytes
         // the reserve's two amounts took were reserved zeros in every month on chain.
         assert_eq!((distributor.fronted_amount, distributor.fee_unpaid), (0, 0));
+        // Nor, as every month funded before the internal audit of 2026-11-20 reads, a funding
+        // owner: such a month settles to its recorded funder account, as it did.
+        assert_eq!(distributor.reserve_owner, Pubkey::default());
     }
 
     #[test]

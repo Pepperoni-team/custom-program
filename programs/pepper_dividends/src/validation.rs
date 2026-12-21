@@ -4,16 +4,17 @@
 //! raises, so the tests pin the code a client sees.
 
 use anchor_lang::prelude::*;
+use anchor_spl::associated_token::get_associated_token_address;
 
 use crate::constants::{
     ACCOUNT_VERSION, BPS_DENOMINATOR, CLAIMS_OPEN_BEFORE_CLOSE_SECONDS, CURVE_CREATOR_OFFSET, CURVE_DISCRIMINATOR,
     CURVE_LEN, CURVE_USDC_CREATOR_OFFSET, CURVE_USDC_DISCRIMINATOR, CURVE_USDC_LEN, CURVE_USDC_VERSION,
     LEGACY_DISTRIBUTOR_DISCRIMINATOR, LEGACY_DISTRIBUTOR_V2_DISCRIMINATOR, LEGACY_EXPIRES_AT_OFFSET,
     MAX_CLAIMS_PAUSE_SECONDS, MAX_CLOSE_DELAY_SECONDS, MAX_DISTRIBUTOR_EXPIRY_SECONDS, MAX_DISTRIBUTOR_LEAVES,
-    MAX_MONTH_YEAR, MIN_CLAIMS_PAUSE_SECONDS, MIN_DISTRIBUTOR_EXPIRY_SECONDS, MIN_MONTH_YEAR, MONTH_STATUS_VOIDED,
-    RECORD_INSTANT_OFFSET_SECONDS, RESERVE_MONTH_FEE_BPS, RESERVE_WITHDRAWAL_DELAY_SECONDS, REVIEW_WINDOW_SECONDS,
-    USDC_CONFIG_DISCRIMINATOR, USDC_CONFIG_FEE_USDC_ACCOUNT_OFFSET, USDC_CONFIG_LEN, USDC_CONFIG_USDC_MINT_OFFSET,
-    USDC_CONFIG_VERSION,
+    MAX_MONTH_YEAR, MIN_CLAIMS_PAUSE_SECONDS, MIN_DISTRIBUTOR_EXPIRY_SECONDS, MIN_MONTH_YEAR, MONTH_DUE_DAY,
+    MONTH_STATUS_VOIDED, RECORD_INSTANT_OFFSET_SECONDS, RESERVE_MONTH_FEE_BPS, RESERVE_WITHDRAWAL_DELAY_SECONDS,
+    REVIEW_WINDOW_SECONDS, USDC_CONFIG_DISCRIMINATOR, USDC_CONFIG_FEE_USDC_ACCOUNT_OFFSET, USDC_CONFIG_LEN,
+    USDC_CONFIG_USDC_MINT_OFFSET, USDC_CONFIG_VERSION,
 };
 use crate::errors::DividendsError;
 
@@ -345,35 +346,66 @@ pub fn check_void(claimed_amount: u64, claimed: &[u8]) -> Result<()> {
     }
 }
 
-/// What a void sends where (the reserve's spec §4.6), as (to the rent payer, to the funder): what
-/// the payer fronted into a month its reserve funded short goes back to it first, as far as the
-/// vault holds it, and the rest to the funder's recorded account, the reserve's vault.
-pub fn void_split(vault: u64, fronted_amount: u64) -> (u64, u64) {
+/// What a void (the reserve's spec §4.6) and, since the internal audit of 2026-11-20 (R1), a close
+/// send where, as (to the rent payer, to the funder): what the payer fronted into a month its
+/// reserve funded short goes back to it first, as far as the vault holds it, and the rest to the
+/// month's funder (`leftovers_to_funding_owner` says which of its two accounts).
+pub fn settle_split(vault: u64, fronted_amount: u64) -> (u64, u64) {
     let to_payer = vault.min(fronted_amount);
     (to_payer, vault - to_payer)
 }
 
+/// The second account a month's leftovers may go to (the internal audit of 2026-11-20, R5): on a
+/// month a reserve funded since then (`reserve_owner` set), its funding owner's own USDC ATA; on any
+/// other month, its recorded funder account itself, so the close and the void always name one.
+pub fn funding_owner_account(reserve_owner: &Pubkey, funder_usdc_account: &Pubkey, usdc_mint: &Pubkey) -> Pubkey {
+    if *reserve_owner == Pubkey::default() {
+        *funder_usdc_account
+    } else {
+        get_associated_token_address(reserve_owner, usdc_mint)
+    }
+}
+
+/// Whether a month's leftovers go to its funding owner's own USDC account rather than its recorded
+/// funder account, the reserve's vault (R5): only on a month a reserve funded since the internal
+/// audit of 2026-11-20 (`reserve_owner` set) whose reserve another owner holds today, so what that
+/// month's holders never claimed goes back to who funded it, never to whoever took the reserve over.
+/// `read_owner_today` reads the reserve, and only on such a month: every other month settles to
+/// its recorded account, those the reserve funded before included.
+pub fn leftovers_to_funding_owner(reserve_owner: &Pubkey, read_owner_today: impl FnOnce() -> Result<Pubkey>) -> Result<bool> {
+    if *reserve_owner == Pubkey::default() {
+        return Ok(false);
+    }
+    Ok(read_owner_today()? != *reserve_owner)
+}
+
 // ── The reserve (the reserve's spec, 2026-11-07) ────────────────────────────
 
-/// Who owns a reserve after a deposit by `depositor`, the curve's creator (§4.1): the depositor
-/// when the reserve is born in this deposit (its owner all-zero), is already theirs, or holds
-/// nothing, an empty reserve passing to the curve's creator of the day; a reserve holding another
-/// owner's USDC is `ReserveOwnedByAnother`. A pending withdrawal refuses every deposit first
-/// (`WithdrawalPending`).
-pub fn reserve_owner_after_deposit(
-    owner: &Pubkey,
-    depositor: &Pubkey,
-    vault_balance: u64,
-    withdrawal_requested_at: i64,
-) -> Result<Pubkey> {
-    if withdrawal_requested_at != 0 {
-        return err!(DividendsError::WithdrawalPending);
+/// What a deposit does to a reserve (§4.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReserveDeposit {
+    /// The reserve's owner after it: always the depositor, the curve's creator of the day.
+    pub owner: Pubkey,
+    /// The owner it takes the reserve over from, whose whole balance goes back to their own USDC
+    /// account and whose pending request is reset; `None` on a reserve born now or already theirs.
+    pub former_owner: Option<Pubkey>,
+}
+
+/// A deposit of `amount` by `depositor`, the curve's creator of the day, into a reserve `owner`
+/// holds (§4.1). A reserve born in this deposit (its owner all-zero) or already the depositor's
+/// takes a positive amount (`ZeroAmount`) and no pending withdrawal (`WithdrawalPending`). Since the
+/// internal audit of 2026-11-20 (R5) a reserve another owner holds, someone who no longer is the
+/// curve's creator, is taken over whatever it holds and whatever its owner asked: its balance back
+/// to that owner, its request reset, so neither a request never taken nor a µUSDC anyone sends keeps
+/// the creator of the day out of their token's reserve. The takeover alone, `amount` 0, is an
+/// eviction, and deposits nothing.
+pub fn reserve_deposit(owner: &Pubkey, depositor: &Pubkey, amount: u64, withdrawal_requested_at: i64) -> Result<ReserveDeposit> {
+    if *owner != Pubkey::default() && owner != depositor {
+        return Ok(ReserveDeposit { owner: *depositor, former_owner: Some(*owner) });
     }
-    if *owner == Pubkey::default() || owner == depositor || vault_balance == 0 {
-        Ok(*depositor)
-    } else {
-        err!(DividendsError::ReserveOwnedByAnother)
-    }
+    require!(amount > 0, DividendsError::ZeroAmount);
+    require!(withdrawal_requested_at == 0, DividendsError::WithdrawalPending);
+    Ok(ReserveDeposit { owner: *depositor, former_owner: None })
 }
 
 /// Pepper's 3% of a month whose holders' 97% is `total_amount`: `floor(total × 300 / 9,700)`
@@ -427,27 +459,90 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// The record instant of month key `month` (YYYYMM): 00:01 UTC on the 1st of the month after it,
-/// when its holders are fixed (`RECORD_INSTANT_OFFSET_SECONDS`). A key that is no month of
-/// `MIN_MONTH_YEAR` to `MAX_MONTH_YEAR` is `InvalidMonth`.
-pub fn month_record_instant(month: i64) -> Result<i64> {
+/// The year and the month of the year (1 to 12) month key `month` (YYYYMM) names; a key that is
+/// no month of `MIN_MONTH_YEAR` to `MAX_MONTH_YEAR` is `InvalidMonth`.
+fn month_of_key(month: i64) -> Result<(i64, i64)> {
     let (year, month_of_year) = (month / 100, month % 100);
     if !(MIN_MONTH_YEAR..=MAX_MONTH_YEAR).contains(&year) || !(1..=12).contains(&month_of_year) {
         return err!(DividendsError::InvalidMonth);
     }
-    let (next_year, next_month) = if month_of_year == 12 { (year + 1, 1) } else { (year, month_of_year + 1) };
+    Ok((year, month_of_year))
+}
+
+/// The 1st of the month `months` after the year's month `month_of_year` (1 to 12), as (year, month).
+fn months_after(year: i64, month_of_year: i64, months: i64) -> (i64, i64) {
+    let index = year * 12 + (month_of_year - 1) + months;
+    (index / 12, index % 12 + 1)
+}
+
+/// When month key `month` (YYYYMM) begins: 00:00 UTC on its 1st. A key that is no month of
+/// `MIN_MONTH_YEAR` to `MAX_MONTH_YEAR` is `InvalidMonth`.
+pub fn month_start(month: i64) -> Result<i64> {
+    let (year, month_of_year) = month_of_key(month)?;
+    Ok(days_from_civil(year, month_of_year, 1) * 86_400)
+}
+
+/// The record instant of month key `month` (YYYYMM): 00:01 UTC on the 1st of the month after it,
+/// when its holders are fixed (`RECORD_INSTANT_OFFSET_SECONDS`). A key that is no month of
+/// `MIN_MONTH_YEAR` to `MAX_MONTH_YEAR` is `InvalidMonth`.
+pub fn month_record_instant(month: i64) -> Result<i64> {
+    let (year, month_of_year) = month_of_key(month)?;
+    let (next_year, next_month) = months_after(year, month_of_year, 1);
     Ok(days_from_civil(next_year, next_month, 1) * 86_400 + RECORD_INSTANT_OFFSET_SECONDS)
 }
 
-/// Whether a reserve may fund `month` (§4.2): any month while no withdrawal is pending; with one
-/// pending, only a month accrued by its request, its record instant at or before it
-/// (`MonthAfterWithdrawalRequest`, `InvalidMonth` for a key that is no month).
-pub fn check_month_before_withdrawal(month: i64, withdrawal_requested_at: i64) -> Result<()> {
-    if withdrawal_requested_at == 0 || month_record_instant(month)? <= withdrawal_requested_at {
+/// When month key `month` stops being due: 00:00 UTC on the day after the `MONTH_DUE_DAY`th of
+/// M+2, the end of its due day (`InvalidMonth` for a key that is no month).
+pub fn month_due_end(month: i64) -> Result<i64> {
+    let (year, month_of_year) = month_of_key(month)?;
+    let (due_year, due_month) = months_after(year, month_of_year, 2);
+    Ok(days_from_civil(due_year, due_month, MONTH_DUE_DAY + 1) * 86_400)
+}
+
+/// `init_distributor`'s month key, the funder's own USDC paying (the internal audit of 2026-11-20,
+/// R2, and the review of its fix): a month of `MIN_MONTH_YEAR` to `MAX_MONTH_YEAR` (`InvalidMonth`)
+/// already begun, its 1st at 00:00 UTC at or before the clock (`MonthNotBegun`), so no key outside
+/// the calendar and no month yet to come opens. A month in progress does: a creator's equity
+/// dividend pays the current month (docs/solana/SOLANA-DIVIDEND-DISTRIBUTION.md §2.3). No reserve
+/// pays on this path, so the drain R2 named needs no more here.
+pub fn check_month_begun(month: i64, now: i64) -> Result<()> {
+    if month_start(month)? <= now {
         Ok(())
     } else {
-        err!(DividendsError::MonthAfterWithdrawalRequest)
+        err!(DividendsError::MonthNotBegun)
     }
+}
+
+/// `fund_month_from_reserve`'s month key (the internal audit of 2026-11-20, R2): a month of
+/// `MIN_MONTH_YEAR` to `MAX_MONTH_YEAR` (`InvalidMonth`) whose holders are already fixed, its record
+/// instant at or before the clock (`MonthNotAccrued`), so no key outside the calendar, and no month
+/// still running or yet to come, is ever paid from a reserve.
+pub fn check_month_accrued(month: i64, now: i64) -> Result<()> {
+    if month_record_instant(month)? <= now {
+        Ok(())
+    } else {
+        err!(DividendsError::MonthNotAccrued)
+    }
+}
+
+/// Whether a reserve may fund `month` (§4.2), the key already held to the clock
+/// (`check_month_accrued`): any month while no withdrawal is pending; with one pending, only a
+/// month accrued by its request, its record instant at or before it (`MonthAfterWithdrawalRequest`),
+/// and still due when it was made, the request before the end of the month's due day
+/// (`MonthNoLongerDue`, the internal audit of 2026-11-20, R2), so a month key nobody funded long
+/// ago, 202001 say, cannot empty a reserve its owner asked back. `InvalidMonth` for a key that is
+/// no month.
+pub fn check_month_before_withdrawal(month: i64, withdrawal_requested_at: i64) -> Result<()> {
+    if withdrawal_requested_at == 0 {
+        return Ok(());
+    }
+    if month_record_instant(month)? > withdrawal_requested_at {
+        return err!(DividendsError::MonthAfterWithdrawalRequest);
+    }
+    if withdrawal_requested_at >= month_due_end(month)? {
+        return err!(DividendsError::MonthNoLongerDue);
+    }
+    Ok(())
 }
 
 /// When a withdrawal requested at `requested_at` may run: `RESERVE_WITHDRAWAL_DELAY_SECONDS` on.
@@ -1088,17 +1183,47 @@ mod close_and_void_tests {
     }
 
     #[test]
-    fn a_void_hands_the_payer_back_what_it_fronted_first() {
+    fn a_void_or_a_close_hands_the_payer_back_what_it_fronted_first() {
         // A month the reserve paid in full: everything to the reserve.
-        assert_eq!(void_split(97_000_000, 0), (0, 97_000_000));
+        assert_eq!(settle_split(97_000_000, 0), (0, 97_000_000));
         // Funded short: the payer's part first, the reserve's after it.
-        assert_eq!(void_split(97_000_000, 7_000_000), (7_000_000, 90_000_000));
-        // A vault short of the fronted part (nothing claimed, so only a stranger's loss could do
-        // it) hands the payer what is there and the reserve nothing; an empty vault moves nothing.
-        assert_eq!(void_split(5_000_000, 7_000_000), (5_000_000, 0));
-        assert_eq!(void_split(0, 7_000_000), (0, 0));
+        assert_eq!(settle_split(97_000_000, 7_000_000), (7_000_000, 90_000_000));
+        // A vault short of the fronted part hands the payer what is there and the reserve nothing;
+        // an empty vault moves nothing.
+        assert_eq!(settle_split(5_000_000, 7_000_000), (5_000_000, 0));
+        assert_eq!(settle_split(0, 7_000_000), (0, 0));
         // A stray transfer into the vault rides with the reserve's part.
-        assert_eq!(void_split(97_000_001, 7_000_000), (7_000_000, 90_000_001));
+        assert_eq!(settle_split(97_000_001, 7_000_000), (7_000_000, 90_000_001));
+        // The internal audit of 2026-11-20 (R1): a reserve of 1 µUSDC, the payer fronting the rest of
+        // a 97 USDC month and 37 never claimed. At the close the 37 are the payer's, none the reserve's.
+        assert_eq!(settle_split(37_000_000, 96_999_999), (37_000_000, 0));
+    }
+
+    fn key(byte: u8) -> Pubkey {
+        Pubkey::new_from_array([byte; 32])
+    }
+
+    #[test]
+    fn a_reserve_month_settles_to_whoever_funded_it() {
+        // The internal audit of 2026-11-20 (R5). A month nobody funded from a reserve since then,
+        // those the reserve funded before included: its recorded account, the reserve never read.
+        let unread = || -> Result<Pubkey> { panic!("the reserve is read only for a month that records its funding owner") };
+        assert!(!leftovers_to_funding_owner(&Pubkey::default(), unread).unwrap());
+        // A reserve still its funding owner's: back into it.
+        let (a, b) = (key(1), key(2));
+        assert!(!leftovers_to_funding_owner(&a, || Ok(a)).unwrap());
+        // Taken over since: to the funding owner's own account, never the new owner's reserve.
+        assert!(leftovers_to_funding_owner(&a, || Ok(b)).unwrap());
+        // A reserve that cannot be read stays its own refusal.
+        let unreadable = || -> Result<Pubkey> { Err(DividendsError::UnsupportedVersion.into()) };
+        assert_eq!(refusal(leftovers_to_funding_owner(&a, unreadable)).as_deref(), Some("UnsupportedVersion"));
+    }
+
+    #[test]
+    fn the_funding_owners_account_is_its_usdc_ata_or_the_recorded_one() {
+        let (owner, recorded, usdc) = (key(1), key(3), key(4));
+        assert_eq!(funding_owner_account(&Pubkey::default(), &recorded, &usdc), recorded);
+        assert_eq!(funding_owner_account(&owner, &recorded, &usdc), get_associated_token_address(&owner, &usdc));
     }
 }
 
@@ -1114,23 +1239,23 @@ mod reserve_tests {
     }
 
     #[test]
-    fn a_deposit_keeps_or_takes_the_reserve_and_never_anothers_money() {
+    fn a_deposit_keeps_its_owners_reserve_and_the_creator_of_the_day_takes_anothers_over() {
         let (creator, other) = (key(1), key(2));
-        // Born in this deposit, or already the depositor's: the depositor's.
-        assert_eq!(reserve_owner_after_deposit(&Pubkey::default(), &creator, 0, 0).unwrap(), creator);
-        assert_eq!(reserve_owner_after_deposit(&creator, &creator, 5_000_000, 0).unwrap(), creator);
-        // Another owner's reserve: refused while it holds a µUSDC, taken over once it is empty.
-        assert_eq!(
-            refusal(reserve_owner_after_deposit(&other, &creator, 1, 0)).as_deref(),
-            Some("ReserveOwnedByAnother")
-        );
-        assert_eq!(reserve_owner_after_deposit(&other, &creator, 0, 0).unwrap(), creator);
-        // A pending withdrawal refuses every deposit, the owner's own and on an empty reserve too.
-        for (owner, balance) in [(creator, 5_000_000), (creator, 0), (other, 0)] {
-            assert_eq!(
-                refusal(reserve_owner_after_deposit(&owner, &creator, balance, 1_800_000_000)).as_deref(),
-                Some("WithdrawalPending")
-            );
+        let own = ReserveDeposit { owner: creator, former_owner: None };
+        // Born in this deposit, or already the depositor's: the depositor's, for a positive amount.
+        assert_eq!(reserve_deposit(&Pubkey::default(), &creator, 5_000_000, 0).unwrap(), own);
+        assert_eq!(reserve_deposit(&creator, &creator, 5_000_000, 0).unwrap(), own);
+        for owner in [Pubkey::default(), creator] {
+            assert_eq!(refusal(reserve_deposit(&owner, &creator, 0, 0)).as_deref(), Some("ZeroAmount"));
+        }
+        // The owner's own pending withdrawal refuses their deposit.
+        assert_eq!(refusal(reserve_deposit(&creator, &creator, 5_000_000, 1_800_000_000)).as_deref(), Some("WithdrawalPending"));
+        // The internal audit of 2026-11-20 (R5): another owner's reserve, whatever it holds and
+        // whatever its owner asked, passes to the curve's creator of the day, its balance going back
+        // to the former owner; with nothing deposited, an eviction alone.
+        let takeover = ReserveDeposit { owner: creator, former_owner: Some(other) };
+        for (amount, requested_at) in [(5_000_000, 0), (5_000_000, 1_800_000_000), (0, 0), (0, 1_800_000_000)] {
+            assert_eq!(reserve_deposit(&other, &creator, amount, requested_at).unwrap(), takeover, "{amount} {requested_at}");
         }
     }
 
@@ -1203,9 +1328,61 @@ mod reserve_tests {
     }
 
     #[test]
+    fn a_month_is_due_until_the_end_of_the_10th_of_the_month_after_next() {
+        // September 2026: until 00:00 UTC on 11 November 2026, ten days after 1 November.
+        assert_eq!(month_due_end(202_609).unwrap(), 1_793_491_200 + 10 * DAY);
+        // October: 11 December; November and December roll into 2027.
+        assert_eq!(month_due_end(202_610).unwrap(), 1_796_947_200);
+        assert_eq!(month_due_end(202_611).unwrap(), 1_799_625_600);
+        assert_eq!(month_due_end(202_612).unwrap(), 1_802_304_000);
+        // A whole month M+1 and ten days after its record instant: 38 to 41 days, whatever the month.
+        for month in [202_001, 202_602, 202_711, 202_712, 220_012] {
+            let (fixed, due) = (month_record_instant(month).unwrap(), month_due_end(month).unwrap());
+            assert!(due > fixed && due - fixed > 30 * DAY && due - fixed < 42 * DAY, "{month}");
+        }
+        for month in [202_613, 0, -1, i64::MAX] {
+            assert_eq!(refusal(month_due_end(month)).as_deref(), Some("InvalidMonth"), "{month}");
+        }
+    }
+
+    #[test]
+    fn a_funders_month_key_is_a_month_already_begun() {
+        // The review of R2's fix: `init_distributor` takes a month in progress (a creator's equity
+        // dividend pays the current month) and none yet to come, to the second.
+        let november = month_start(202_611).unwrap();
+        assert_eq!(november, 1_793_491_200);
+        assert_eq!(month_start(202_612).unwrap(), month_record_instant(202_611).unwrap() - 60);
+        assert_eq!(month_start(202_701).unwrap(), 1_798_761_600);
+        assert_eq!(refusal(check_month_begun(202_611, november)), None);
+        assert_eq!(refusal(check_month_begun(202_611, november + 20 * DAY)), None);
+        assert_eq!(refusal(check_month_begun(202_611, november - 1)).as_deref(), Some("MonthNotBegun"));
+        assert_eq!(refusal(check_month_begun(202_612, november + 20 * DAY)).as_deref(), Some("MonthNotBegun"));
+        assert_eq!(refusal(check_month_begun(202_001, november)), None);
+        for month in [0, -1, 999_999, 202_013, 202_613, i64::MAX, i64::MIN] {
+            assert_eq!(refusal(check_month_begun(month, i64::MAX)).as_deref(), Some("InvalidMonth"), "{month}");
+        }
+    }
+
+    #[test]
+    fn a_month_key_is_funded_only_once_its_holders_are_fixed() {
+        // The internal audit of 2026-11-20 (R2): the reserve's key, a month of the calendar whose
+        // record instant has passed, to the second.
+        let october_fixed = month_record_instant(202_610).unwrap();
+        assert_eq!(refusal(check_month_accrued(202_610, october_fixed)), None);
+        assert_eq!(refusal(check_month_accrued(202_610, october_fixed - 1)).as_deref(), Some("MonthNotAccrued"));
+        assert_eq!(refusal(check_month_accrued(202_611, october_fixed + 10 * DAY)).as_deref(), Some("MonthNotAccrued"));
+        // A long-past month stays fundable while nothing is pending.
+        assert_eq!(refusal(check_month_accrued(202_001, october_fixed)), None);
+        // Keys the round opened months with: none is a month.
+        for month in [0, -1, 999_999, 202_013, 202_613, i64::MAX, i64::MIN] {
+            assert_eq!(refusal(check_month_accrued(month, i64::MAX)).as_deref(), Some("InvalidMonth"), "{month}");
+        }
+    }
+
+    #[test]
     fn with_a_withdrawal_pending_only_a_month_accrued_before_it_is_paid() {
         let october_fixed = month_record_instant(202_610).unwrap();
-        // Nothing pending: any month, even a key that is no month (the program never dates one then).
+        // Nothing pending: any month, its key held to the clock by `check_month_accrued` alone.
         assert_eq!(refusal(check_month_before_withdrawal(202_611, 0)), None);
         assert_eq!(refusal(check_month_before_withdrawal(42, 0)), None);
         // A request at October's record instant or later: October paid, November not.
@@ -1222,6 +1399,21 @@ mod reserve_tests {
         );
         // A key that is no month, with a request pending.
         assert_eq!(refusal(check_month_before_withdrawal(202_613, october_fixed)).as_deref(), Some("InvalidMonth"));
+        // The internal audit of 2026-11-20 (R2): a month accrued long before the request and never
+        // funded, 202001, emptied the reserve its owner asked back. Only a month still due at the
+        // request is paid: September, due to the end of 10 November, by a request a second before
+        // its end and never by one at it.
+        assert_eq!(
+            refusal(check_month_before_withdrawal(202_001, october_fixed + 10 * DAY)).as_deref(),
+            Some("MonthNoLongerDue")
+        );
+        let september_due = month_due_end(202_609).unwrap();
+        assert_eq!(refusal(check_month_before_withdrawal(202_609, september_due - 1)), None);
+        assert_eq!(refusal(check_month_before_withdrawal(202_609, september_due)).as_deref(), Some("MonthNoLongerDue"));
+        // October, accrued at 00:01 on 1 November, stays due to a request until the end of 10 December.
+        let october_due = month_due_end(202_610).unwrap();
+        assert_eq!(refusal(check_month_before_withdrawal(202_610, october_due - 1)), None);
+        assert_eq!(refusal(check_month_before_withdrawal(202_610, october_due)).as_deref(), Some("MonthNoLongerDue"));
     }
 
     #[test]

@@ -100,10 +100,11 @@ fn a_pepper_funder_opens_a_month_paying_no_lamport_and_the_payer_pays_the_rents(
     assert_eq!((d.funder, d.funder_usdc_account, d.rent_payer), (funder.pubkey(), env.usdc_ata(&funder.pubkey()), env.payer.pubkey()));
     // A fresh month, its claims held for its review window, a day (the internal audit, 2026-10-29),
     // a Fanex key its funder and the dividend payer its rent payer, as its two flags record.
-    assert_eq!((d.expires_at, d.claims_held_until, d.reserved), (funding.expires_at, env.now() + REVIEW_WINDOW_SECONDS, [0; 38]));
+    assert_eq!((d.expires_at, d.claims_held_until, d.reserved), (funding.expires_at, env.now() + REVIEW_WINDOW_SECONDS, [0; 6]));
     assert_eq!((d.funded_by_fanex, d.rents_by_payer), (true, true));
-    // Paid whole by its funder: nothing fronted, nothing owed (the reserve's two amounts, 2026-11-07).
-    assert_eq!((d.fronted_amount, d.fee_unpaid), (0, 0));
+    // Paid whole by its funder: nothing fronted, nothing owed (the reserve's two amounts, 2026-11-07), no
+    // reserve's owner to settle to (the internal audit of 2026-11-20, R5).
+    assert_eq!((d.fronted_amount, d.fee_unpaid, d.reserve_owner), (0, 0, Pubkey::default()));
     assert_eq!(d.bump, Pubkey::find_program_address(&[b"distributor", env.mint.as_ref(), &MONTH.to_le_bytes()], &pepper_dividends::ID).1);
     let record: MonthRecord = env.fetch(&month_record_pda(&env.mint, MONTH));
     assert_eq!((record.version, record.status, record.distributor, record.funded_at), (1, MONTH_STATUS_OPEN, distributor, env.now()));
@@ -382,6 +383,61 @@ fn the_expiry_is_held_between_364_and_400_days_to_the_second() {
             }
         }
     }
+}
+
+// The internal audit of 2026-11-20 (R2, audit_v3_1's V3-C06): the month key bound no real time, so a key
+// outside the calendar or a month to come opened a month. A funder's key is now a month of the calendar
+// already begun, to the second; a reserve's, one accrued (reserve.rs).
+#[test]
+fn a_month_key_outside_the_calendar_or_yet_to_begin_is_refused() {
+    let (mut env, funder) = env_funded_by(|env| env.payer.insecure_clone());
+    let base = env.funding(&funder.pubkey(), root(&env, 3), TOTAL, 3);
+    let mint = env.mint;
+    let at = |month: i64, now: i64| Funding {
+        month,
+        legacy_distributor: legacy_distributor_pda(&mint, month),
+        expires_at: now + 365 * DAY,
+        ..base.clone()
+    };
+    for month in [0, -1, 202_013, 202_613, 999_999, i64::MAX] {
+        let funding = at(month, env.now());
+        expect_refused(&mut env, &funding, &funder, code(DividendsError::InvalidMonth));
+    }
+    // December 2026, which begins at 00:00 UTC on 1 December: refused a second before, funded at it.
+    let december = 202_612;
+    let begins = pepper_dividends::validation::month_start(december).unwrap();
+    assert!(begins > env.now());
+    env.set_time(begins - 1);
+    let funding = at(december, env.now());
+    expect_refused(&mut env, &funding, &funder, code(DividendsError::MonthNotBegun));
+    env.set_time(begins);
+    let funding = at(december, env.now());
+    env.fund(&funding, &funder).unwrap();
+    assert_eq!(env.fetch::<UsdcDistributor>(&distributor_pda(&mint, december)).month, december);
+}
+
+// The review of R2's fix: a creator's equity dividend pays the month in progress (the treasury panel's default, the
+// creator's route, which waits for no settlement on equity, SOLANA-DIVIDEND-DISTRIBUTION.md §2.3), and holding the
+// funder's key to the record instant, as the reserve's is, refused every one of them until the month had ended.
+#[test]
+fn a_creator_pays_the_month_in_progress() {
+    let (mut env, creator) = env_funded_by(|env| env.creator.insecure_clone());
+    env.mint = env.launch_curve_usdc();
+    // 15 November 2026, 13:00 UTC: November is half gone, its holders fixed only on 1 December.
+    let november = 202_611;
+    env.set_time(NOV_1_2026 + 14 * DAY + 13 * 3_600);
+    assert!(pepper_dividends::validation::month_record_instant(november).unwrap() > env.now());
+    let mint = env.mint;
+    let funding = Funding {
+        month: november,
+        legacy_distributor: legacy_distributor_pda(&mint, november),
+        expires_at: env.now() + 365 * DAY,
+        ..env.funding(&creator.pubkey(), root(&env, 2), TOTAL, 2)
+    };
+    env.fund(&funding, &creator).unwrap();
+    let d: UsdcDistributor = env.fetch(&distributor_pda(&mint, november));
+    assert_eq!((d.month, d.funder, d.total_amount), (november, creator.pubkey(), TOTAL));
+    assert_eq!(env.token_amount(&env.usdc_ata(&creator.pubkey())), 0);
 }
 
 #[test]

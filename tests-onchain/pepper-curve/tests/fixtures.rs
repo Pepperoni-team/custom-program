@@ -31,7 +31,9 @@ const PINNED: [(&str, &str); 10] = [
     // The CPMM's `amm_config` index 1: trade fee 10 000 (1%), create-pool fee 0.15 SOL.
     ("raydium_cpmm_amm_config.json", "253df3fb506d295a6cf1b13f0e63a17c90a583ee606262b1286e1d373453449b"),
     // The CPMM's create-pool fee receiver, a wrapped-SOL token account.
-    ("raydium_cpmm_create_pool_fee.json", "b0a5eb93067f23641710229795429979338784860d7d76f6bf5f5d964cf32bf7"),
+    // Its balance written at 1 SOL above its reserve by the dump (2026-12-21): every new CPMM pool pays into it, so the
+    // bytes mainnet holds moved within the hour; the address, owner, mint and state are mainnet's.
+    ("raydium_cpmm_create_pool_fee.json", "741aeed71c67b07b2360a5e1c5094b6fc48f2a10f576e875043ea25943eaf025"),
     // Raydium's LP lock, last deployed at slot 362025476.
     ("raydium_lp_lock.so", "efd657a986796e1b204ebae198e691d4137d5f89a401693b83f7fb1a142f802d"),
     // The migration's (upgrade N+1, `migration_programs.rs`), dumped on 2026-10-23, finalized
@@ -41,8 +43,11 @@ const PINNED: [(&str, &str); 10] = [
     // appended (`BisonFiMarketBackedV2`, 203). The venues below read back unchanged. Re-dumped on
     // 2026-11-17: last deployed at slot 470226883 (2026-11-16), the same 2892224 bytes, its IDL's
     // `Swap` 211 variants (appended past 204) and the `*_with_attestation` routes new; the four
-    // routes, `RoutePlanStep(V2)`, the six variants and errors 6001 and 6025 unchanged.
-    ("jupiter_v6.so", "2565072a9fd6a4cee2e824136cb43d0a7dc23504045048cecd93c72e5f6dc573"),
+    // routes, `RoutePlanStep(V2)`, the six variants and errors 6001 and 6025 unchanged. Re-dumped on
+    // 2026-12-21: SBPF v3 now (its ELF's `e_flags` 3), redeployed twice that day, at slots 482328545 (2173776 bytes)
+    // and 484256245 (2189792 bytes, this one); the routes land at the same outputs on both, 169 to 171 compute units
+    // more than on its v0 build (`migration_capture/mod.rs`).
+    ("jupiter_v6.so", "167d078a49f20942f044a6113bd15cafe564a6ec3a677b1dc0762eee7b483e21"),
     // Orca's Whirlpool, last deployed at slot 457152296.
     ("orca_whirlpool.so", "c422b22f3eefe86dd55878a4f505b9c68c26e241dc96af1573ca032b24b8ee3f"),
     // Raydium's CLMM, last deployed at slot 459932378.

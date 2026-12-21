@@ -8,7 +8,7 @@
 # ⚠️ Third-party code, committed for the tests only (the owner, 2026-11-14), under the same rule as the pepper-curve
 # suite's: kept out of every public mirror of this repository (scripts/solana/dump-litesvm-fixtures.sh).
 #
-# Reads only, as dump-litesvm-fixtures.sh does: `solana program dump` with the Agave 3.1.14 CLI named by its path and
+# Reads only, as dump-litesvm-fixtures.sh does: `solana program dump` with the Agave 4.4.2 CLI named by its path and
 # an empty CLI config, the RPC from SOLANA_RPC or the env file (FANEX_ENV_FILE, default .env), never printed, only its
 # host, and an endpoint whose genesis hash is not mainnet-beta's refused.
 #
@@ -18,14 +18,14 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-SOLANA="$HOME/.local/share/solana/install/releases/3.1.14/solana-release/bin/solana"
+SOLANA="$HOME/.local/share/solana/install/releases/4.4.2/solana-release/bin/solana"
 OUT=tests-onchain/metadao-launchpad/fixtures
 FILE=launchpad_v0_7.so
 PROGRAM=moontUzsdepotRGe5xsfip7vLPTJnVuafqdUWexVnPM
 MAINNET_GENESIS=5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d
 
-if ! "$SOLANA" --version 2>/dev/null | grep -q '^solana-cli 3\.1\.14 '; then
-  echo "no Agave 3.1.14 CLI at $SOLANA (docs/solana/PEPPER-CURVE-PROGRAM.md §13)" >&2
+if ! "$SOLANA" --version 2>/dev/null | grep -q '^solana-cli 4\.4\.2 '; then
+  echo "no Agave 4.4.2 CLI at $SOLANA (docs/solana/PEPPER-CURVE-PROGRAM.md §13)" >&2
   exit 1
 fi
 

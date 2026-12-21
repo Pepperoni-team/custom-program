@@ -67,18 +67,21 @@ pub struct Venue {
     pub accounts: usize,
     pub quoted_out: u64,
     /// Compute units inside Jupiter's invocation, the venue's and the token program's CPIs
-    /// included, on p-token and on LiteSVM's SPL Token 3.5.0. Jupiter's binary moves them: on its
-    /// redeploy of slot 462802085 (`fixtures.rs`, 2026-10-30) 1 more over Whirlpool and 2 more over
-    /// the CLMM and the DLMM than on the capture's binary of slot 459479624 (37 434, 53 310 and
-    /// 41 645 on p-token), every output the same to the µUSDC; on its redeploy of slot 470226883
-    /// (`fixtures.rs`, 2026-11-17) 9, 7 and 10 more again, on both token programs, the outputs and
-    /// the borrow check's units the same.
+    /// included, on p-token. Jupiter's binary moves them: on its redeploy of slot 462802085
+    /// (`fixtures.rs`, 2026-10-30) 1 more over Whirlpool and 2 more over the CLMM and the DLMM than on
+    /// the capture's binary of slot 459479624 (37 434, 53 310 and 41 645 on p-token), every output the
+    /// same to the µUSDC; on its redeploy of slot 470226883 (`fixtures.rs`, 2026-11-17) 9, 7 and 10
+    /// more again, the outputs and the borrow check's units the same. And the runtime moves them: on
+    /// LiteSVM 0.14 (Agave 4.1, 2026-12-21) 266, 265 and 369 fewer than on 0.6.1 (Agave 2.2's CPI
+    /// pricing), the outputs the same. Its SBPF v3 redeploys of slots 482328545 and 484256245
+    /// (`fixtures.rs`, 2026-12-21): 169, 171 and 170 more on both, the outputs and the borrow check's
+    /// units the same.
     pub jupiter_units_p_token: u64,
-    pub jupiter_units_spl_token: u64,
     /// The whole transaction by CPI from the probe, on p-token, the limit's 150 included, and how
     /// much of it `invoke_signed`'s borrow check takes: the probe's share is its own build's, which
-    /// `ci-onchain-tests.sh` makes with Agave 3.1.14 (CI's too), so another SBF toolchain moves
-    /// these two on purpose, with the doc; Jupiter's binary moves the first by its own units.
+    /// `ci-onchain-tests.sh` makes for SBPF v3 with Agave 4.4.2 and platform-tools v1.57 (CI's too,
+    /// since 2026-12-21; Agave 3.1.14's SBPF v0 before), so another SBF toolchain moves these two on
+    /// purpose, with the doc; Jupiter's binary moves the first by its own units.
     pub cpi_units: u64,
     pub borrow_check_units: u64,
 }
@@ -91,10 +94,9 @@ pub const VENUES: [Venue; 3] = [
         swap: &[17, 1],
         accounts: 22,
         quoted_out: 273_254_815,
-        jupiter_units_p_token: 37_444,
-        jupiter_units_spl_token: 51_768,
-        cpi_units: 53_880,
-        borrow_check_units: 3_082,
+        jupiter_units_p_token: 37_347,
+        cpi_units: 51_843,
+        borrow_check_units: 2_310,
     },
     Venue {
         label: "Raydium CLMM",
@@ -103,10 +105,9 @@ pub const VENUES: [Venue; 3] = [
         swap: &[26],
         accounts: 25,
         quoted_out: 273_253_801,
-        jupiter_units_p_token: 53_319,
-        jupiter_units_spl_token: 67_643,
-        cpi_units: 71_113,
-        borrow_check_units: 3_623,
+        jupiter_units_p_token: 53_225,
+        cpi_units: 68_823,
+        borrow_check_units: 2_701,
     },
     Venue {
         label: "Meteora DLMM",
@@ -115,10 +116,9 @@ pub const VENUES: [Venue; 3] = [
         swap: &[38],
         accounts: 30,
         quoted_out: 273_277_978,
-        jupiter_units_p_token: 41_657,
-        jupiter_units_spl_token: 58_982,
-        cpi_units: 60_888,
-        borrow_check_units: 4_399,
+        jupiter_units_p_token: 41_458,
+        cpi_units: 58_268,
+        borrow_check_units: 3_290,
     },
 ];
 
@@ -317,7 +317,8 @@ pub fn one_bp_threshold(quoted_out: u64) -> u64 {
 pub enum TokenProgram {
     /// Mainnet's: p-token, dumped and pinned (`P_TOKEN_SO`).
     Mainnet,
-    /// LiteSVM 0.6.1's own, SPL Token 3.5.0, which every other suite runs on.
+    /// LiteSVM's own, which every other suite runs on: since LiteSVM 0.14 (2026-12-21) the p-token it
+    /// bundles, `replace_spl_token_with_p_token` being among mainnet's features; SPL Token 3.5.0 under 0.6.1.
     Bundled,
 }
 

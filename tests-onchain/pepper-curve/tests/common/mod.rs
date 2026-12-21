@@ -58,6 +58,23 @@ pub const DAY: i64 = 86_400;
 pub const OCT_5_2026: i64 = 1_791_158_400;
 pub const MONTH: i64 = 202_611;
 
+/// SPL Token's instruction tags, each instruction's first data byte.
+pub const SPL_TOKEN_TRANSFER_TAG: u8 = 3;
+pub const SPL_TOKEN_TRANSFER_CHECKED_TAG: u8 = 12;
+pub const SPL_TOKEN_MINT_TO_CHECKED_TAG: u8 = 14;
+
+/// The tag of every SPL Token instruction a transaction's programs called, read from its inner instructions
+/// (`account_keys` its message's). p-token, the token program mainnet runs since SIMD-0266 and LiteSVM since 0.14
+/// (2026-12-21), logs no instruction's name, so a test reads here which ones a program called, never in the logs.
+pub fn token_instruction_tags(meta: &litesvm::types::TransactionMetadata, account_keys: &[Pubkey]) -> Vec<u8> {
+    meta.inner_instructions
+        .iter()
+        .flatten()
+        .filter(|inner| account_keys.get(usize::from(inner.instruction.program_id_index)) == Some(&spl_token::ID))
+        .filter_map(|inner| inner.instruction.data.first().copied())
+        .collect()
+}
+
 /// µUSDC in one USDC.
 pub const USDC: u64 = 1_000_000;
 /// The test USDC's decimals, Circle's.
@@ -413,6 +430,30 @@ impl Env {
         signers.extend(extra.iter().copied().filter(|k| k.pubkey() != payer.pubkey()));
         let tx = Transaction::new_signed_with_payer(ixs, Some(&payer.pubkey()), &signers, self.svm.latest_blockhash());
         let result = self.svm.send_transaction(tx).map(|meta| meta.logs).map_err(|failed| failed.err);
+        self.svm.expire_blockhash();
+        result
+    }
+
+    /// As `send_logged_paid_by`, handing back too the tag of every SPL Token instruction the transaction's
+    /// programs called (`token_instruction_tags`).
+    pub fn send_with_token_tags(
+        &mut self,
+        payer: &Keypair,
+        ixs: &[Instruction],
+        extra: &[&Keypair],
+    ) -> Result<(Vec<String>, Vec<u8>), TransactionError> {
+        let mut signers: Vec<&Keypair> = vec![payer];
+        signers.extend(extra.iter().copied().filter(|k| k.pubkey() != payer.pubkey()));
+        let tx = Transaction::new_signed_with_payer(ixs, Some(&payer.pubkey()), &signers, self.svm.latest_blockhash());
+        let keys = tx.message.account_keys.clone();
+        let result = self
+            .svm
+            .send_transaction(tx)
+            .map(|meta| {
+                let tags = token_instruction_tags(&meta, &keys);
+                (meta.logs, tags)
+            })
+            .map_err(|failed| failed.err);
         self.svm.expire_blockhash();
         result
     }

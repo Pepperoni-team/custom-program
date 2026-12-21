@@ -118,10 +118,18 @@ pub const BPS_DENOMINATOR: u64 = 10_000;
 /// the reserve pays only a month whose record instant came before the request.
 pub const RECORD_INSTANT_OFFSET_SECONDS: i64 = 60;
 
-/// The years a month key (YYYYMM) may name when the reserve dates it: anything
-/// outside, or a month outside 1 to 12, is `InvalidMonth`.
+/// The years a month key (YYYYMM) may name: anything outside, or a month outside
+/// 1 to 12, is `InvalidMonth`. Every funding dates its key since the internal
+/// audit of 2026-11-20 (R2): a funder's month already begun (`MonthNotBegun`),
+/// a reserve's month accrued (`MonthNotAccrued`).
 pub const MIN_MONTH_YEAR: i64 = 2_020;
 pub const MAX_MONTH_YEAR: i64 = 2_200;
+
+/// The day of M+2 a month is due by, to its end (UTC): the 10th, the run's
+/// deadline (docs/solana/SOLANA-DIVIDEND-DISTRIBUTION.md). With a withdrawal
+/// pending, the reserve pays only a month still due when the request was made
+/// (`MonthNoLongerDue`, the internal audit of 2026-11-20, R2).
+pub const MONTH_DUE_DAY: i64 = 10;
 
 // ── Units and layout ───────────────────────────────────────────────────────
 
@@ -246,6 +254,9 @@ mod tests {
         assert_eq!((RESERVE_MONTH_FEE_BPS, BPS_DENOMINATOR), (300, 10_000));
         assert_eq!(RECORD_INSTANT_OFFSET_SECONDS, 60);
         assert!(MIN_MONTH_YEAR < 2_026 && 2_026 < MAX_MONTH_YEAR);
+        // A month is due by the end of the 10th of M+2; the 45 days outlast the 41 a month accrued
+        // just before a request may still wait for it (above).
+        assert_eq!(MONTH_DUE_DAY, 10);
     }
 
     #[test]

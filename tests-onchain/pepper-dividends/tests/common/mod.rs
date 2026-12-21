@@ -53,8 +53,11 @@ pub const SOL: u64 = 1_000_000_000;
 pub const DAY: i64 = 86_400;
 /// 2026-11-01 00:00:00 UTC: every `Env` starts there.
 pub const NOV_1_2026: i64 = 1_793_491_200;
-/// The month the tests open, YYYYMM.
-pub const MONTH: i64 = 202_611;
+/// The month the tests open, YYYYMM: July 2026, its holders fixed at 00:01 UTC on 1 August, so it,
+/// the month before it and the two after it are all accrued by every `Env`'s clock, as a reserve's
+/// funding wants its month since the internal audit of 2026-11-20 (R2, `MonthNotAccrued`; a funder's
+/// wants it only begun, `MonthNotBegun`).
+pub const MONTH: i64 = 202_607;
 /// µUSDC in one USDC.
 pub const USDC: u64 = 1_000_000;
 /// The test USDC's decimals, Circle's.
@@ -375,9 +378,14 @@ pub struct SettleAccounts {
     pub rent_payer: Pubkey,
     pub usdc_mint: Pubkey,
     pub token_program: Pubkey,
-    /// The recorded rent payer's USDC ATA, which only the void takes: what the payer fronted into a
-    /// month its reserve funded short goes back there (2026-11-07).
+    /// The recorded rent payer's USDC ATA: what the payer fronted into a month its reserve funded short
+    /// goes back there, at the void (2026-11-07) and at the close (the internal audit of 2026-11-20, R1).
     pub rent_payer_usdc_account: Pubkey,
+    /// The recorded funder: on a month a reserve funded, that reserve, read for its owner of the day (R5).
+    pub funder: Pubkey,
+    /// The funding owner's own USDC ATA on a month a reserve funded since R5, else the recorded funder
+    /// account again (`funding_owner_account`).
+    pub funding_owner_usdc_account: Pubkey,
 }
 
 /// The accounts and arguments of a `fund_month_from_reserve`, each derived from the month's mint and
@@ -992,6 +1000,12 @@ impl Env {
             usdc_mint: self.usdc.mint,
             token_program: spl_token::ID,
             rent_payer_usdc_account: self.usdc_ata(&recorded.rent_payer),
+            funder: recorded.funder,
+            funding_owner_usdc_account: pepper_dividends::validation::funding_owner_account(
+                &recorded.reserve_owner,
+                &recorded.funder_usdc_account,
+                &self.usdc.mint,
+            ),
         }
     }
 
@@ -1008,6 +1022,9 @@ impl Env {
                 rent_payer: accounts.rent_payer,
                 usdc_mint: accounts.usdc_mint,
                 token_program: accounts.token_program,
+                rent_payer_usdc_account: accounts.rent_payer_usdc_account,
+                funder: accounts.funder,
+                funding_owner_usdc_account: accounts.funding_owner_usdc_account,
             },
             pepper_dividends::instruction::CloseDistributor {},
         )
@@ -1034,6 +1051,8 @@ impl Env {
                 usdc_mint: accounts.usdc_mint,
                 token_program: accounts.token_program,
                 rent_payer_usdc_account: accounts.rent_payer_usdc_account,
+                funder: accounts.funder,
+                funding_owner_usdc_account: accounts.funding_owner_usdc_account,
             },
             pepper_dividends::instruction::VoidDistributor {},
         )
@@ -1167,7 +1186,8 @@ impl Env {
             rents_by_payer: true,
             fronted_amount: 0,
             fee_unpaid: 0,
-            reserved: [0; 38],
+            reserve_owner: Pubkey::default(),
+            reserved: [0; 6],
             claimed: vec![0; claim_registry_bytes(leaf_count)],
         }
     }
@@ -1439,9 +1459,18 @@ impl Env {
     }
 
     /// `deposit_reserve(amount)` into `mint`'s reserve by `creator`, the dividend payer paying the rents,
-    /// unsigned.
+    /// unsigned. Its last account is the reserve's recorded owner's USDC ATA, where a takeover by the
+    /// curve's creator of the day pays a former owner's balance back (the internal audit of 2026-11-20,
+    /// R5): the creator's own on a reserve that is theirs or not born yet, as the app names it.
     pub fn deposit_ix(&self, creator: &Pubkey, mint: &Pubkey, amount: u64) -> Instruction {
         let reserve = reserve_pda(mint);
+        let owner = self
+            .svm
+            .get_account(&reserve)
+            .and_then(|account| pepper_dividends::state::DividendReserve::try_deserialize(&mut account.data.as_slice()).ok())
+            .map(|recorded| recorded.owner)
+            .filter(|owner| *owner != Pubkey::default())
+            .unwrap_or(*creator);
         ix(
             pepper_dividends::accounts::DepositReserve {
                 creator: *creator,
@@ -1456,6 +1485,7 @@ impl Env {
                 token_program: spl_token::ID,
                 associated_token_program: spl_associated_token_account::ID,
                 system_program: system_program::id(),
+                owner_usdc: self.usdc_ata(&owner),
             },
             pepper_dividends::instruction::DepositReserve { amount },
         )

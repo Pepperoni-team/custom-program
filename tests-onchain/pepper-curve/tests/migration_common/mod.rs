@@ -14,8 +14,8 @@
 //! one finalized slot: each `Curve` with its `SolVault`, `Vesting`, token vault, vesting vault and
 //! mint, `GlobalConfig` and the Rent sysvar. `migration_snapshot.rs` pins its sha256.
 //!
-//! ⚠️ The live rent, never LiteSVM's default. LiteSVM 0.6 starts on `Rent::default()` (3,480
-//! lamports per byte-year, threshold 2.0), where mainnet charges 5,080 at 1.0 (read 2026-10-23):
+//! ⚠️ The live rent, never LiteSVM's default. LiteSVM starts on `Rent::default()` (3,480 lamports per
+//! byte-year at threshold 2.0 in 0.6.1, 6,960 a byte in 0.14, the same minimum), where mainnet charges 5,080 at 1.0 (read 2026-10-23):
 //! five live curves hold less than the default's minimum for 196 bytes, so a suite on the default
 //! would refuse states mainnet holds and price the migration's top-up wrong. `load_snapshot` sets
 //! the snapshot's own Rent sysvar first, and `live_svm` hands back a bank that has it.
@@ -34,7 +34,8 @@ pub const RAYDIUM_CLMM_SO: &str = "raydium_clmm.so";
 pub const METEORA_DLMM_ID: Pubkey = Pubkey::from_str_const("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo");
 pub const METEORA_DLMM_SO: &str = "meteora_dlmm.so";
 /// The token program mainnet runs at `Tokenkeg…` since slot 419 472 000: p-token, the pinocchio
-/// rewrite, immutable, where LiteSVM 0.6.1 bundles SPL Token 3.5.0 at that address.
+/// rewrite, immutable, where LiteSVM 0.6.1 bundled SPL Token 3.5.0 at that address (LiteSVM 0.14 bundles
+/// p-token there itself, on mainnet's features, since 2026-12-21).
 pub const P_TOKEN_SO: &str = "p_token.so";
 
 /// Mainnet's Rent sysvar, read on 2026-10-23 (finalized slot 460474650): 5 080

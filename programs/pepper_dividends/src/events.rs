@@ -26,8 +26,9 @@ pub struct UsdcDividendClaimed {
     pub amount: u64,
 }
 
-/// A month closed: `returned` µUSDC, the vault's whole balance, went to `to`, the
-/// funder's recorded USDC account.
+/// A month closed: `returned` µUSDC, the vault's balance after what the payer fronted
+/// (`UsdcDistributorFrontedReturned`), went to `to`, the funder's recorded USDC account, or
+/// the funding owner's own once its reserve changed hands.
 #[event]
 pub struct UsdcDistributorClosed {
     pub mint: Pubkey,
@@ -153,9 +154,9 @@ pub struct UsdcDistributorFundedFromReserve {
     pub fee_unpaid: u64,
 }
 
-/// A void of a month its reserve funded short: `amount` µUSDC, what the payer fronted, back to
-/// `to`, the rent payer's USDC account, before the rest goes to the reserve
-/// (`UsdcDistributorVoided`).
+/// A void or a close of a month its reserve funded short: `amount` µUSDC, what the payer
+/// fronted, back to `to`, the rent payer's USDC account, before the rest goes to the funder
+/// (`UsdcDistributorVoided`, `UsdcDistributorClosed`).
 #[event]
 pub struct UsdcDistributorFrontedReturned {
     pub mint: Pubkey,

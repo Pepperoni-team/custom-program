@@ -87,8 +87,8 @@ pub mod pepper_dividends {
         instructions::claim::claim(ctx, index, amount, proof)
     }
 
-    /// A month closed by its funder or the closer: what is left back to the funder, the rents to
-    /// the rent payer, the record kept closed.
+    /// A month closed by its funder or the closer: what the dividend payer fronted back to it first,
+    /// what is left to the funder, the rents to the rent payer, the record kept closed.
     pub fn close_distributor(ctx: Context<CloseDistributor>) -> Result<()> {
         instructions::close_distributor::close_distributor(ctx)
     }
@@ -129,7 +129,7 @@ pub mod pepper_dividends {
     // ── The reserve (the reserve's spec, 2026-11-07) ─────────────────────────
 
     /// The curve's creator's USDC into the token's reserve, the dividend payer paying its rents at
-    /// the first deposit.
+    /// the first deposit; a reserve another owner holds taken over, its balance back to that owner.
     pub fn deposit_reserve(ctx: Context<DepositReserve>, amount: u64) -> Result<()> {
         instructions::deposit_reserve::deposit_reserve(ctx, amount)
     }

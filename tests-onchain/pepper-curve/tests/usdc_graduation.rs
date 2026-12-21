@@ -755,7 +755,9 @@ fn lamports_sent_to_the_pool_creator_go_back_to_the_caller_with_the_rest() {
 #[test]
 fn lamports_sent_to_the_pool_s_addresses_first_do_not_stop_it() {
     // Every address the pool will take is known from the mint alone, ours and CPMM's, and anyone may
-    // send lamports to any address. Were one of them refused for holding lamports, a stranger could
+    // send lamports to any address, an empty account's rent-exempt minimum at the least (the runtime
+    // refuses an account it would create under it, LiteSVM since 0.14 as mainnet; 1,000 lamports went
+    // through LiteSVM 0.6.1, which checked accounts holding data alone). Were one of them refused for holding lamports, a stranger could
     // hold the curve in Graduating for good: CPMM creates each over its lamports instead, as the
     // associated token program does the pool creator's two ATAs.
     let mut s = suite();
@@ -772,10 +774,11 @@ fn lamports_sent_to_the_pool_s_addresses_first_do_not_stop_it() {
         pool.token_vault,
         pool.observation,
     ];
-    let gifts: Vec<Instruction> = targets.iter().map(|to| system_instruction::transfer(&stranger.pubkey(), to, 1_000)).collect();
+    let gift = s.env.svm.minimum_balance_for_rent_exemption(0);
+    let gifts: Vec<Instruction> = targets.iter().map(|to| system_instruction::transfer(&stranger.pubkey(), to, gift)).collect();
     s.env.send_paid_by(&stranger, &gifts, &[]).unwrap();
     for target in targets {
-        assert_eq!(s.env.lamports(&target), 1_000);
+        assert_eq!(s.env.lamports(&target), gift);
     }
     let keeper = s.keeper.insecure_clone();
     graduate(&mut s.env, &keeper, &mint).expect("the graduation lands");

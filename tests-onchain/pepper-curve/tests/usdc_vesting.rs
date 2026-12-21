@@ -166,6 +166,14 @@ fn claim_usdc(env: &mut Env, mint: &Pubkey, beneficiary: &Keypair) -> Result<Vec
     env.send_logged(&[open, claim], &[beneficiary])
 }
 
+/// As `claim_usdc`, handing back the token program's instruction tags too (`token_instruction_tags`).
+fn claim_usdc_tagged(env: &mut Env, mint: &Pubkey, beneficiary: &Keypair) -> Result<(Vec<String>, Vec<u8>), TransactionError> {
+    let open = open_ata_ix(env, &beneficiary.pubkey(), mint);
+    let claim = claim_usdc_ix(mint, &beneficiary.pubkey(), ata(&beneficiary.pubkey(), mint));
+    let admin = env.admin.insecure_clone();
+    env.send_with_token_tags(&admin, &[open, claim], &[beneficiary])
+}
+
 /// Today's `claim_vesting`, signed and paid by `beneficiary`, which opens its account if missing.
 fn claim_sol(env: &mut Env, mint: &Pubkey, beneficiary: &Keypair) -> Result<(), TransactionError> {
     let beneficiary_key = beneficiary.pubkey();
@@ -275,16 +283,17 @@ fn a_new_usdc_curve_releases_its_vesting_once_its_pool_is_created_or_it_graduate
         let creator = env.creator.insecure_clone();
         let lamports = env.lamports(&creator.pubkey());
 
-        let logs = claim_usdc(&mut env, &mint, &creator).unwrap();
+        let (logs, tags) = claim_usdc_tagged(&mut env, &mint, &creator).unwrap();
 
         assert_eq!(released(&env, &mint), TOTAL, "phase {phase}");
         assert_eq!(env.token_amount(&ata(&creator.pubkey(), &mint)), TOTAL);
         assert_eq!(env.token_amount(&vesting_vault_pda(&mint)), 0);
         let paid: VestingReleased = event(&logs);
         assert_eq!((paid.mint, paid.beneficiary, paid.amount), (mint, creator.pubkey(), TOTAL));
-        // By `transfer_checked` (§10.3.7), where today's claim calls a plain `transfer`.
-        assert!(logs.iter().any(|l| l == "Program log: Instruction: TransferChecked"), "phase {phase}");
-        assert!(!logs.iter().any(|l| l == "Program log: Instruction: Transfer"), "phase {phase}");
+        // By `transfer_checked` (§10.3.7), where today's claim calls a plain `transfer`: read from the token
+        // program's instructions, since p-token, mainnet's (SIMD-0266), names none in the logs.
+        assert!(tags.contains(&SPL_TOKEN_TRANSFER_CHECKED_TAG), "phase {phase}: {tags:?}");
+        assert!(!tags.contains(&SPL_TOKEN_TRANSFER_TAG), "phase {phase}: {tags:?}");
         // The sponsor paid the fee and the account's rent: the creator only signed.
         assert_eq!(env.lamports(&creator.pubkey()), lamports);
     }

@@ -14,11 +14,11 @@
 # Committed for the tests only, and kept out of every public mirror of this repository
 # (Pepperoni-team/custom-program, the Jupiter SDK's; Rick, 2026-10-22).
 #
-# Reads only: `solana program dump` and `solana account`, with the Agave 3.1.14 CLI named by its path
-# (the release on PATH may be another) and an empty CLI config, so ~/.config/solana is never read. The
-# RPC is SOLANA_RPC (the Helius key): from the environment, else from FANEX_ENV_FILE (default
-# .env.local at the repo root). It is never printed, only its host, and an endpoint whose genesis hash
-# is not mainnet-beta's is refused.
+# Reads only: `solana program dump` and `solana account`, with the Agave 4.4.2 CLI named by its path, the
+# release CI installs since 2026-12-21 (3.1.14 before; the release on PATH may be another), and an empty
+# CLI config, so ~/.config/solana is never read. The RPC is SOLANA_RPC (the Helius key): from the
+# environment, else from FANEX_ENV_FILE (default .env.local at the repo root). It is never printed, only
+# its host, and an endpoint whose genesis hash is not mainnet-beta's is refused.
 #
 # Usage, from WSL at the repo root (a worktree has no .env.local of its own):
 #   bash scripts/solana/dump-litesvm-fixtures.sh
@@ -27,7 +27,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-SOLANA="$HOME/.local/share/solana/install/releases/3.1.14/solana-release/bin/solana"
+SOLANA="$HOME/.local/share/solana/install/releases/4.4.2/solana-release/bin/solana"
 OUT=tests-onchain/pepper-curve/fixtures
 MAINNET_GENESIS=5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d
 
@@ -51,8 +51,8 @@ ACCOUNTS=(
   "raydium_cpmm_create_pool_fee.json DNXgeM9EiiaAbaWvwjHj9fQQLAX5ZsfHyvmYUNRAdNC8"
 )
 
-if ! "$SOLANA" --version 2>/dev/null | grep -q '^solana-cli 3\.1\.14 '; then
-  echo "no Agave 3.1.14 CLI at $SOLANA (docs/solana/PEPPER-CURVE-PROGRAM.md §13)" >&2
+if ! "$SOLANA" --version 2>/dev/null | grep -q '^solana-cli 4\.4\.2 '; then
+  echo "no Agave 4.4.2 CLI at $SOLANA (docs/solana/PEPPER-CURVE-PROGRAM.md §13)" >&2
   exit 1
 fi
 
@@ -110,6 +110,28 @@ for entry in "${ACCOUNTS[@]}"; do
   echo "  · $file  $address"
   names+=("$file")
 done
+
+# The create-pool fee receiver is a wrapped-SOL token account every new Raydium CPMM pool pays into, so its balance
+# moves with each pool on mainnet (590 SOL in an afternoon, 2026-12-21) and no pin of its bytes held for an hour. The
+# suites read its address, owner, mint and state, never its balance: written at a fixed 1 SOL above its rent-exempt
+# reserve, the token amount (bytes 64..72) and the lamports agreeing, so the file and its pin stay put.
+python3 - "$tmp/out/raydium_cpmm_create_pool_fee.json" <<'PY'
+import base64, json, struct, sys
+path = sys.argv[1]
+doc = json.load(open(path))
+account = doc['account']
+data = bytearray(base64.b64decode(account['data'][0]))
+if len(data) != 165 or struct.unpack_from('<I', data, 109)[0] != 1:
+    sys.exit('raydium_cpmm_create_pool_fee.json: not a wrapped-SOL token account any more: read what changed')
+amount = 1_000_000_000
+struct.pack_into('<Q', data, 64, amount)
+account['lamports'] = struct.unpack_from('<Q', data, 113)[0] + amount
+account['data'][0] = base64.b64encode(bytes(data)).decode()
+with open(path, 'w') as out:
+    json.dump(doc, out, indent=2)
+    out.write('\n')
+PY
+echo "  · raydium_cpmm_create_pool_fee.json: its balance written at 1 SOL above its reserve"
 
 mkdir -p "$OUT"
 for file in "${names[@]}"; do

@@ -21,8 +21,8 @@ are part of the deployed account layout and of the IDL every client decodes with
 
 | Program | Build | Executable hash (`solana-verify`) |
 |---|---|---|
-| `pepper_curve` | N+6 since 2026-12-01: the verifiable build of this repository's `programs/pepper_curve` | `bee5db15010c02f509ff7c479c9b89a6d3d07c605983cc6fa1285fe7e526472d` |
-| `pepper_dividends` | the reserve since 2026-11-19: the verifiable build of `programs/pepper_dividends` | `a3566a9eddf5a632ef6f14c2ffbcbeadc716f9c6c7d60667b3ad1e93d154a6a8` |
+| `pepper_curve` | N+7 since 2026-12-21: N+6's source built for SBPF v3, the verifiable build of this repository's `programs/pepper_curve` | `e70cd9420f673060297685c51ec656b5f5e894e3525a96ed68148de39b62ed61` |
+| `pepper_dividends` | N+7 since 2026-12-21: the reserve with the fixes of Pepper's internal audit of 2026-11-20, built for SBPF v3, the verifiable build of `programs/pepper_dividends` | `186fe0ac1dcb3bc094db819e9f769354c5bcf2f4e7a2f6aeeed23be22f9e992d` |
 
 Both programs are upgradeable, and their upgrade authority is the vault of a
 [Squads v4](https://squads.xyz) multisig, three signatures of five: no single key can change either
@@ -39,12 +39,14 @@ solana program show GdWxRsHF5wneNgLQmdoKS9Zcu6enMVzoVTe9EFaxJxcU
 
 ```bash
 solana-verify get-program-hash CDPwGWGWbAE8FL5f2oVdzfkTutrnsKJcAcgqWktC3dwZ --url https://api.mainnet-beta.solana.com
-solana-verify build --library-name pepper_curve        # in a clone of this repository, Docker running
+# in a clone of this repository, Docker running; the clone's absolute path (solana-verify 0.5.2 misreads `.`)
+solana-verify build --arch v3 --library-name pepper_curve -b solanafoundation/solana-verifiable-build:4.4.2 "$PWD"
 solana-verify get-executable-hash target/deploy/pepper_curve.so
 ```
 
 The two hashes are equal when the clone is the source of the deployed binary; the same holds for
-`pepper_dividends` with `--library-name pepper_dividends`.
+`pepper_dividends` with `--library-name pepper_dividends`. Both programs are SBPF v3 since 2026-12-21, the only
+version mainnet deploys since 2026-12-10: the image is Agave 4.4.2's, whose own platform-tools v1.57 build them.
 
 ## Repository layout
 
@@ -52,6 +54,9 @@ The two hashes are equal when the clone is the source of the deployed binary; th
 - `lib/solana/*/idl/`: the IDLs, equal to a fresh `anchor idl build`.
 - `lib/solana/__fixtures__/distributor-owners/`: real devnet accounts (public chain data) that
   `pepper_dividends`' host tests decode.
+- `tests-onchain/litesvm-compat`: LiteSVM 0.14 (Agave 4.1, which loads SBPF v3 programs) behind LiteSVM 0.6.1's API,
+  which the suites below take under the name `litesvm`, converting solana-sdk 2.2's types (Anchor 0.31.1's) at the
+  boundary.
 - `tests-onchain/pepper-curve`, `tests-onchain/pepper-dividends`: LiteSVM tests against the built `.so`
   files. Third-party programs the tests load (Raydium, Meteora, Orca, Jupiter, Metaplex, p-token) are not
   committed: dump them from mainnet with `scripts/solana/dump-litesvm-fixtures.sh` (read only, a mainnet RPC
@@ -59,7 +64,7 @@ The two hashes are equal when the clone is the source of the deployed binary; th
 - `tests-onchain/pepper-raise`: LiteSVM tests of the revenue raise, which lives inside `pepper_curve` since its
   upgrade N+3, against the built `pepper_curve.so`.
 - `tests-onchain/metadao-launchpad`: Pepper's own messages (a commit, a claim, a refund, each with the amounts
-  Pepper's math expects) on MetaDAO's launchpad v0.7 as mainnet runs it, from `fixtures/scenarios.json`. Its
+  Pepper's math expects) on MetaDAO's launchpad v0.7 as mainnet runs it (0.7.1, an SBPF v3 build, since 2026-12-21), from `fixtures/scenarios.json`. Its
   binary is not committed either: `scripts/solana/dump-launchpad-fixture.sh` dumps it from mainnet, and the
   suite pins its sha256 (`fixtures/SHA256SUMS`).
 - `tests-onchain/migration-route-probe`: a test-only program, never deployed, that the pepper-curve suite's
@@ -71,15 +76,16 @@ The two hashes are equal when the clone is the source of the deployed binary; th
 
 ## Build and test
 
-The SBF builds take Agave 3.1.14's tools first on `PATH`, as this repository's CI does: Anchor 0.31.1 pins
-Solana 2.1.0, and the compute units `migration_route.rs` pins are the probe's 3.1.14 build.
+The SBF builds are SBPF v3, on Agave 4.4.2's tools first on `PATH` and platform-tools v1.57, as this repository's
+CI and the verifiable image build them: Anchor 0.31.1 pins Solana 2.1.0, which cannot build these programs, so
+`cargo-build-sbf` runs directly, and the compute units `migration_route.rs` pins are the probe's v3 build.
 
 ```bash
-export PATH="$HOME/.local/share/solana/install/releases/3.1.14/solana-release/bin:$PATH"   # agave-install init 3.1.14
+export PATH="$HOME/.local/share/solana/install/releases/4.4.2/solana-release/bin:$PATH"   # agave-install init 4.4.2
 cargo test -p pepper_curve -p pepper_curve_math -p pepper_dividends --lib --locked
-cargo-build-sbf --manifest-path programs/pepper_curve/Cargo.toml
-cargo-build-sbf --manifest-path programs/pepper_dividends/Cargo.toml
-cargo-build-sbf --manifest-path tests-onchain/migration-route-probe/Cargo.toml -- --locked
+cargo-build-sbf --arch v3 --tools-version v1.57 --manifest-path programs/pepper_curve/Cargo.toml
+cargo-build-sbf --arch v3 --tools-version v1.57 --manifest-path programs/pepper_dividends/Cargo.toml
+cargo-build-sbf --arch v3 --tools-version v1.57 --manifest-path tests-onchain/migration-route-probe/Cargo.toml -- --locked
 SOLANA_RPC=<a mainnet RPC> bash scripts/solana/dump-litesvm-fixtures.sh
 (cd tests-onchain/pepper-curve && cargo test --locked)
 (cd tests-onchain/pepper-dividends && cargo test --locked)

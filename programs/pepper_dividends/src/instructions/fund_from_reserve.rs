@@ -2,8 +2,10 @@
 //! month funded from its token's reserve. The approver and the dividend payer sign, as for every
 //! month; the program, never an argument, splits the month over the reserve's balance: the
 //! holders first, the payer fronting what the reserve lacks, then Pepper's 3% from what is left,
-//! the part the reserve cannot pay owed. The month records the reserve as its funder, so the
-//! close sends what nobody claimed back to it.
+//! the part the reserve cannot pay owed. The month records the reserve as its funder and, since the
+//! internal audit of 2026-11-20 (R5), the reserve's owner of the day as its funding owner, so the
+//! close sends what the payer fronted back to it first (R1) and what nobody claimed back to that
+//! owner: into the reserve while it is still theirs, else into their own USDC account.
 
 use anchor_lang::prelude::*;
 use anchor_spl::associated_token::{get_associated_token_address, AssociatedToken};
@@ -17,8 +19,8 @@ use crate::events::UsdcDistributorFundedFromReserve;
 use crate::state::{DividendReserve, DividendsConfig, MonthRecord, ReserveSeeds, UsdcDistributor};
 use crate::transfer::usdc_transfer;
 use crate::validation::{
-    check_expiry, check_month_before_withdrawal, check_month_record, check_no_legacy_month, claim_registry_bytes,
-    known_record_version, known_version, leaf_count_in_range, reserve_split, review_window_end,
+    check_expiry, check_month_accrued, check_month_before_withdrawal, check_month_record, check_no_legacy_month,
+    claim_registry_bytes, known_record_version, known_version, leaf_count_in_range, reserve_split, review_window_end,
     usdc_config_fee_account,
 };
 
@@ -132,14 +134,16 @@ pub struct FundMonthFromReserve<'info> {
 }
 
 /// After the accounts' checks above, in this order: `init_distributor`'s (`Paused`, `ZeroAmount`,
-/// `InvalidLeafCount`, `ExpiryTooSoon`, `ExpiryTooFar`, `LegacyMonthLive`), then the reserve's: with a
-/// withdrawal pending, a month accrued before it (`InvalidMonth`, `MonthAfterWithdrawalRequest`); the
-/// reserve holding something (`ReserveEmpty`); the USDC config readable and on the config's USDC, the
-/// fee account its own (`UsdcConfigUnreadable`, `AccountMismatch`). Then the distributor and the record
-/// written, the reserve as the funder, its vault as the funder's account, the two amounts the split
-/// leaves; the month's claims held for its review window; the reserve's part and the payer's moved into
-/// the vault, the reserve's fee to the fee account, each with `transfer_checked` (a zero amount sends
-/// nothing); `UsdcDistributorFundedFromReserve` emitted.
+/// `InvalidLeafCount`, `ExpiryTooSoon`, `ExpiryTooFar`, `LegacyMonthLive`, and since the internal audit
+/// of 2026-11-20 (R2) `InvalidMonth` and `MonthNotAccrued`), then the reserve's: with a withdrawal
+/// pending, a month accrued before it and still due when it was made (`MonthAfterWithdrawalRequest`,
+/// `MonthNoLongerDue`); the reserve holding something (`ReserveEmpty`); the USDC config readable and on
+/// the config's USDC, the fee account its own (`UsdcConfigUnreadable`, `AccountMismatch`). Then the
+/// distributor and the record written, the reserve as the funder, its vault as the funder's account, its
+/// owner as the month's funding owner (R5), the two amounts the split leaves; the month's claims held for
+/// its review window; the reserve's part and the payer's moved into the vault, the reserve's fee to the
+/// fee account, each with `transfer_checked` (a zero amount sends nothing);
+/// `UsdcDistributorFundedFromReserve` emitted.
 pub fn fund_month_from_reserve(
     ctx: Context<FundMonthFromReserve>,
     month: i64,
@@ -156,6 +160,7 @@ pub fn fund_month_from_reserve(
     check_expiry(expires_at, now)?;
     let legacy = &ctx.accounts.legacy_distributor;
     check_no_legacy_month(legacy.owner, &config.curve_program, &legacy.try_borrow_data()?, now)?;
+    check_month_accrued(month, now)?;
     check_month_before_withdrawal(month, ctx.accounts.reserve.withdrawal_requested_at)?;
     let split = reserve_split(ctx.accounts.reserve_vault.amount, total_amount)?;
     let (config_usdc, fee_account) = {
@@ -168,6 +173,7 @@ pub fn fund_month_from_reserve(
 
     let mint = ctx.accounts.mint.key();
     let reserve_key = ctx.accounts.reserve.key();
+    let reserve_owner = ctx.accounts.reserve.owner;
     let distributor_key = ctx.accounts.distributor.key();
     let distributor = &mut ctx.accounts.distributor;
     distributor.version = ACCOUNT_VERSION;
@@ -189,7 +195,10 @@ pub fn fund_month_from_reserve(
     distributor.rents_by_payer = true;
     distributor.fronted_amount = split.fronted;
     distributor.fee_unpaid = split.fee_unpaid;
-    distributor.reserved = [0; 38];
+    // Whose money funded it (R5): its close and its void send what is left back to that owner, into
+    // the reserve while it is still theirs, else into their own USDC account.
+    distributor.reserve_owner = reserve_owner;
+    distributor.reserved = [0; 6];
     distributor.claimed = vec![0; claim_registry_bytes(leaf_count)];
 
     let record = &mut ctx.accounts.month_record;

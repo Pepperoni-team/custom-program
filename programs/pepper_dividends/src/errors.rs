@@ -7,7 +7,8 @@ use anchor_lang::prelude::*;
 /// `ApproverIsFunder` appended (2026-10-23), then `ClaimsHeld` (2026-10-26), then
 /// the internal audit's `PauseTooShort`, `UnsupportedVersion` and `NotRehomable`
 /// (2026-10-29), devnet's deploy numbering every one before them as it was, then the
-/// reserve's nine (2026-11-07), after mainnet's deploy of 2026-10-31.
+/// reserve's nine (2026-11-07), after mainnet's deploy of 2026-10-31, then the month
+/// key's two (the internal audit of 2026-11-20, R2), after the reserve's upgrade.
 #[error_code]
 pub enum DividendsError {
     #[msg("Funding is paused")]
@@ -82,6 +83,12 @@ pub enum DividendsError {
     ReserveEmpty,
     #[msg("pepper_curve's USDC config is not one this program reads")]
     UsdcConfigUnreadable,
+    #[msg("The month's holders are not fixed yet")]
+    MonthNotAccrued,
+    #[msg("This month was past due when the reserve's withdrawal was requested")]
+    MonthNoLongerDue,
+    #[msg("This month has not begun yet")]
+    MonthNotBegun,
 }
 
 #[cfg(test)]
@@ -129,6 +136,9 @@ mod tests {
             (DividendsError::MonthAfterWithdrawalRequest, 6033, "MonthAfterWithdrawalRequest"),
             (DividendsError::ReserveEmpty, 6034, "ReserveEmpty"),
             (DividendsError::UsdcConfigUnreadable, 6035, "UsdcConfigUnreadable"),
+            (DividendsError::MonthNotAccrued, 6036, "MonthNotAccrued"),
+            (DividendsError::MonthNoLongerDue, 6037, "MonthNoLongerDue"),
+            (DividendsError::MonthNotBegun, 6038, "MonthNotBegun"),
         ];
         for (error, code, name) in cases {
             assert_eq!(u32::from(error), code, "{name}");

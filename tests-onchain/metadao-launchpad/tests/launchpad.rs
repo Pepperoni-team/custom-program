@@ -23,9 +23,11 @@ use solana_sdk::{
     transaction::{TransactionError, VersionedTransaction},
 };
 
-/// The v0.7 program's ProgramData after its header, dumped on 2026-11-15: last deployed at mainnet slot 409688798,
-/// 800000 bytes.
-const PINNED_SHA256: &str = "46827be9884c02165d415d52f5babaa37f974921721978e2c642bd4ab4e8220c";
+/// The v0.7 program's ProgramData after its header, dumped on 2026-12-21: 0.7.1, last deployed at mainnet slot
+/// 477517131, SBPF v3 (its ELF's `e_flags` 3, which LiteSVM 0.6.1 cannot load), 800000 bytes, a `Launch` of 793
+/// bytes it refuses at 785 until `resize_launch` (`AccountNotMigrated`, 6033). Dumped on 2026-11-15 before: 0.7.0,
+/// slot 409688798, SBPF v0, `46827be9…220c`.
+const PINNED_SHA256: &str = "01cf5cb23b0d63c3d6ab6d8c330495782e6132af7cc160ef784178b8f7f9a395";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

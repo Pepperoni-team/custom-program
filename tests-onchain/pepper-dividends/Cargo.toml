@@ -22,10 +22,10 @@ anchor-lang = "0.31.1"
 # fund the test USDC, so the suite takes no SPL crate of its own; `metadata` names
 # Metaplex and its metadata account for the launches (pepper_curve enables it too).
 anchor-spl = { version = "0.31.1", features = ["metadata"] }
-litesvm = "0.6"
+litesvm = { package = "pepper-litesvm-compat", path = "../litesvm-compat" }
 solana-sdk = "2.2"
 # Decodes the events `emit!` writes to the logs ("Program data: <base64>").
 base64 = "0.21"
-# LiteSVM's secp256r1 precompile links OpenSSL. Building it from source keeps
+# solana-sdk 2.2's secp256r1 precompile links OpenSSL (LiteSVM 0.6.1's did too, until 2026-12-21). Building it from source keeps
 # the suite free of system packages (libssl-dev, pkg-config) on any machine.
 openssl = { version = "0.10", features = ["vendored"] }

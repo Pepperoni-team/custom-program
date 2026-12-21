@@ -1,0 +1,32 @@
+[package]
+name = "pepper-litesvm-compat"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "LiteSVM 0.14 (Agave 4.1, the runtime that loads SBPF v3) behind the LiteSVM 0.6.1 API the pepper-curve, pepper-raise and pepper-dividends suites were written against."
+
+# Not a suite and not a program: a library the three suites take under the name `litesvm`
+# (`litesvm = { package = "pepper-litesvm-compat", path = "../litesvm-compat" }`), built inside each
+# suite's own workspace and lock. Mainnet deploys SBPF v3 alone since 2026-12-10, and LiteSVM 0.6.1
+# (Agave 2.2) cannot load a v3 binary, so the suites run on 0.14 through this crate, their tests and
+# solana-sdk 2.2's types unchanged (docs/superpowers/plans/2026-12-21-sbpf-v3-migration.md, Task 3).
+
+[dependencies]
+# The runtime: LiteSVM 0.14 and the Agave 4.1 types it speaks.
+litesvm-real = { package = "litesvm", version = "0.14" }
+agave-feature-set = "4.1"
+solana-account = "4"
+solana-address = "2"
+solana-clock = "3.1"
+solana-hash = "4"
+solana-message = "4"
+solana-rent = "4"
+solana-sdk-ids = "3"
+solana-signature = "3"
+solana-transaction = "4"
+solana-transaction-context = "4.1"
+solana-transaction-error = { version = "3.3", features = ["serde"] }
+# The suites' side: solana-sdk 2.2's types, as Anchor 0.31.1 builds them, and bincode between the two
+# versions of TransactionError.
+solana-sdk = "2.2"
+bincode = "1.3"
